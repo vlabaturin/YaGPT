@@ -167,21 +167,8 @@ func stationClockBrightness(stateDir string, now time.Time, zone string) int {
 }
 
 func alarmIndicatorActive(stateDir string) bool {
-	raw, e := os.ReadFile(filepath.Join(stateDir, "alarms-cache.json"))
-	if e != nil {
-		return false
-	}
-	var c struct {
-		Alarms []struct {
-			Kind         string `json:"kind"`
-			Acknowledged bool   `json:"acknowledged"`
-		} `json:"alarms"`
-	}
-	if json.Unmarshal(raw, &c) != nil {
-		return false
-	}
-	for _, a := range c.Alarms {
-		if !a.Acknowledged && (a.Kind == "" || a.Kind == "alarm") {
+	for _, a := range loadCache(filepath.Join(stateDir, "alarms-cache.json")).Alarms {
+		if !a.Acknowledged && !a.Played && (a.Kind == "" || a.Kind == "alarm") {
 			return true
 		}
 	}
@@ -211,7 +198,7 @@ func activeTimerText(stateDir string, now time.Time) (string, bool) {
 	var pausedSecs int64
 	paused := false
 	for _, a := range cache.Alarms {
-		if a.Kind != "timer" || a.Acknowledged {
+		if a.Kind != "timer" || a.Acknowledged || a.Played {
 			continue
 		}
 		if a.Paused {
@@ -221,7 +208,7 @@ func activeTimerText(stateDir string, now time.Time) (string, bool) {
 			}
 			continue
 		}
-		t, e := time.Parse(time.RFC3339Nano, a.DueAt)
+		t, e := a.deadline()
 		if e != nil {
 			continue
 		}

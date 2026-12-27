@@ -23,6 +23,24 @@ the sound, not its start. New server-side timers are not visible until fetched.
 * A power cut between physical playback and durable recording of the result can
   cause a repeat on reboot; audio output and filesystem writes cannot form
   one atomic transaction. Updates/deletions cannot be guaranteed offline.
+* Alarm playback takes in-process audio focus above voice. A due alarm cancels
+  only a YaGPT-owned voice reply (waiting up to 750 ms for its lock to close)
+  and never touches native Quasar/Alice processes. A ringing alarm cannot be
+  replaced by another voice turn. A command file is polled every 80 ms, so
+  "stop" or "snooze" interrupts the current tone rather than the gap after it.
+  External cancellation (shutdown or a superseding snapshot) is not ACKed.
+* The local scheduler records `snooze_until` before Core confirms a snooze; it
+  survives a restart and is cleared when a valid response arrives. A snooze
+  response must keep the same ID/kind and move `due_at` strictly forward.
+  Pause/resume requests carry the exact `due_at`; stale occurrences are
+  rejected. Device tokens cannot DELETE alarms, so a timer cancellation is sent
+  through an occurrence-bound `/v1/commands` request and must report
+  `timer_cancel` executed.
+* Failed sends and expired rows back off instead of replaying a stale occurrence.
+  A blocked pause does not delay an alarm. Category volumes are read from
+  `volumes.json`, falling back to the verified `volumes.last-good.json` copy;
+  speech uses sub-percent gain and never falls back to full volume on a
+  malformed file.
 * No alarms, text, or audio are sent to a new endpoint. Synthetic tests run
   with fake playback and network; no physical station or real alarm is needed:
   `go test -race ./cmd/station-client`.

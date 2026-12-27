@@ -35,12 +35,13 @@ type deviceConfig struct {
 	AlarmTone string                 `json:"alarm_tone,omitempty"`
 }
 type deviceGateway struct {
+	warm geminiWarm
 	telemetryStore
-	cfgMu                         sync.RWMutex
-	configPath                    string
-	turnCount, turnOK, turnLastMS atomic.Uint64
-	cfg                           deviceConfig
-	lastSeen                      atomic.Int64
+	cfgMu                                                    sync.RWMutex
+	configPath                                               string
+	turnCount, turnOK, turnLastMS, turnFirstMS, turnStreamed atomic.Uint64
+	cfg                                                      deviceConfig
+	lastSeen                                                 atomic.Int64
 }
 
 func (d *deviceGateway) snapshot() deviceConfig {
@@ -106,6 +107,8 @@ func (d *deviceGateway) info(voice voiceEngine) map[string]any {
 	v["turns_started"] = d.turnCount.Load()
 	v["turns_completed"] = d.turnOK.Load()
 	v["last_turn_ms"] = d.turnLastMS.Load()
+	v["last_first_audio_ms"] = d.turnFirstMS.Load()
+	v["streamed_turns"] = d.turnStreamed.Load()
 	if n != 0 {
 		v["last_seen"] = time.Unix(0, n).UTC().Format(time.RFC3339Nano)
 	}
@@ -159,6 +162,10 @@ func (d *deviceGateway) handler(s *core, admin http.Handler) http.Handler {
 			d.turnStream(s, admin, cfg, w, r)
 			return
 		}
+		if r.Method == "POST" && path == "/device/v1/turn/prepare" {
+			d.prepareGemini(s, w, r)
+			return
+		}
 		if r.Method == "POST" && path == "/device/v1/turn" {
 			d.lastSeen.Store(time.Now().UnixNano())
 			d.turn(s, admin, cfg, w, r)
@@ -179,7 +186,7 @@ func (d *deviceGateway) handler(s *core, admin http.Handler) http.Handler {
 				return
 			}
 			d.lastSeen.Store(time.Now().UnixNano())
-			respond(w, 200, map[string]any{"status": "ready", "id": cfg.ID, "version": version, "provider": cfg.Provider, "timezone": cfg.Timezone, "alarm_tone": normalizedStationAlarmTone(cfg.AlarmTone), "log_level": configuredStationLogLevel(), "wake_diagnostics": true, "server_time": time.Now().UTC().Format(time.RFC3339Nano)})
+			respond(w, 200, map[string]any{"status": "ready", "id": cfg.ID, "version": version, "provider": cfg.Provider, "timezone": cfg.Timezone, "alarm_tone": normalizedStationAlarmTone(cfg.AlarmTone), "log_level": configuredStationLogLevel(), "wake_diagnostics": true, "voice_timing": true, "gemini_preconnect": preconnectEnabled(), "server_time": time.Now().UTC().Format(time.RFC3339Nano)})
 			return
 		}
 		var target string
@@ -284,7 +291,7 @@ func (d *deviceGateway) handler(s *core, admin http.Handler) http.Handler {
 		case method == "GET" && path == "/device/v1/alarms":
 			target = "/v1/alarms"
 		case method == "POST" && deviceAckPattern.MatchString(path):
-			if strings.HasSuffix(path, "/ack") {
+			if strings.HasSuffix(path, "/ack") || (r.URL.Query().Has("due_at") && (strings.HasSuffix(path, "/pause") || strings.HasSuffix(path, "/resume"))) {
 				due := r.URL.Query().Get("due_at")
 				if _, e := time.Parse(time.RFC3339Nano, due); e != nil {
 					fail(w, 400, "invalid_occurrence", "Exact due_at required")

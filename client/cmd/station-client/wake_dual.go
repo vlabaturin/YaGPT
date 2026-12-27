@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"yagpt-client/internal/spotter"
 )
 
 func quasarRunning() bool {
@@ -43,47 +45,50 @@ func wakeLoop(parent context.Context, c *client) {
 	wakeServerLoop(parent, c)
 }
 
-func wakeTurn(ctx context.Context, c *client, wav []byte, kind string) bool {
+func wakeTurn(ctx context.Context, c *client, req wakeRequest, local *spotter.Detector) string {
+	wav, kind := req.wav, req.kind
+	ctx, release, e := c.focus.take(ctx, focusPriorityVoice)
+	if e != nil {
+		return "turn_failed"
+	}
+	defer release()
 	unlock, e := audioLock(c.cfg.StateDir)
 	if e != nil {
-		return false
+		return "turn_failed"
 	}
 	defer unlock()
 	if !audioIdle() {
-		return false
+		return "turn_failed"
 	}
 	if ctx.Err() != nil || !micEnabled() || quasarRunning() || alarmActive(c.cfg.StateDir) {
-		return false
+		return "turn_failed"
 	}
-	// Core handles provider retries. Do not retry a possibly executed tool here.
-	logDebugf("wake turn request: kind=%s bytes=%d", kind, len(wav))
-	tctx, cancel := context.WithTimeout(ctx, 24*time.Second)
-	think := startWakePhase(tctx, "THINKING")
-	// This is an addressed wake turn, not the talk CLI's dry run.
-	reply, err := c.turnEngine(tctx, wav, true, kind)
-	think.stop()
-	cancel()
-	defer clear(reply)
-	if err != nil || !validWAV(reply, false) {
-		if err == nil {
-			err = errors.New("invalid reply WAV")
+	// A single request also covers old servers returning a complete WAV.
+	ctx, interrupt := context.WithCancelCause(ctx)
+	defer interrupt(nil)
+	start := time.Now()
+	phase := startWakePhase(ctx, "THINKING")
+	defer func() { phase.stop() }()
+	output := c.speechOutput(func(volume int) {
+		c.wake.firstFrame(req.ended)
+		logDebugf("wake playback start: kind=%s first_pcm_ms=%d speech=%d gain_percent=%d", kind, time.Since(start).Milliseconds(), volume, speechGainPercent(volume))
+		phase.stop()
+		phase = startWakePhase(ctx, "SPEAKING")
+	})
+	stopGuard := c.interruptGuard(ctx, interrupt, &output, local)
+	defer stopGuard()
+	err := output.play(ctx, func(turn context.Context, sink speechSink) error {
+		return c.receiveSpeech(turn, wav, true, "", kind, sink)
+	})
+	if errors.Is(context.Cause(ctx), errVoiceInterrupted) {
+		return "interrupted"
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			logWarnf("wake turn failed: kind=%s err=%v", kind, err)
 		}
-		logWarnf("wake turn failed: kind=%s err=%v", kind, err)
-		return false
+		return "turn_failed"
 	}
-	if ctx.Err() != nil || !micEnabled() || !audioIdle() || quasarRunning() || alarmActive(c.cfg.StateDir) {
-		logInfof("wake reply skipped: kind=%s", kind)
-		return false
-	}
-	speechVol := categoryVolume(c.cfg.StateDir, "speech")
-	pctx, pcancel := context.WithTimeout(ctx, 30*time.Second)
-	defer pcancel()
-	speak := startWakePhase(pctx, "SPEAKING")
-	defer speak.stop()
-	if err = playSpeechAtVolume(pctx, reply, speechVol); err != nil {
-		logErrorf("wake reply play failed: kind=%s speech=%d err=%v", kind, speechVol, err)
-		return false
-	}
-	logInfof("wake reply played: kind=%s bytes=%d speech=%d", kind, len(reply), speechVol)
-	return true
+	logInfof("wake reply played: kind=%s ms=%d", kind, time.Since(start).Milliseconds())
+	return "played"
 }

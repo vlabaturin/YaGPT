@@ -18,6 +18,7 @@ type telemetryStore struct {
 	sample atomic.Pointer[deviceTelemetry]
 }
 type deviceTelemetry struct {
+	WakeFirstPCM   *int64 `json:"wake_first_pcm_ms,omitempty"`
 	WakeListener   string `json:"wake_listener,omitempty"`
 	WakeEvent      string `json:"wake_event,omitempty"`
 	LightingState  string `json:"lighting_state,omitempty"`
@@ -121,7 +122,7 @@ func parseTelemetry(b []byte) (deviceTelemetry, error) {
 				return t, bad
 			}
 			switch t.WakeListener {
-			case "server", "local_go", "disabled", "native_owner", "mic_unavailable", "audio_busy", "model_error", "capture_error", "listening", "processing":
+			case "server", "local_go", "disabled", "native_owner", "mic_unavailable", "audio_busy", "model_error", "capture_error", "listening", "processing", "speaking":
 			default:
 				return t, bad
 			}
@@ -130,7 +131,7 @@ func parseTelemetry(b []byte) (deviceTelemetry, error) {
 				return t, bad
 			}
 			switch t.WakeEvent {
-			case "no_question", "filtered", "recognizer_failed", "command", "played", "turn_failed":
+			case "no_question", "filtered", "recognizer_failed", "command", "played", "turn_failed", "interrupted":
 			default:
 				return t, bad
 			}
@@ -147,6 +148,12 @@ func parseTelemetry(b []byte) (deviceTelemetry, error) {
 			default:
 				return t, bad
 			}
+		case "wake_first_pcm_ms":
+			var n *int64
+			if json.Unmarshal(raw, &n) != nil || n == nil || *n < 0 || *n >= 120000 {
+				return t, bad
+			}
+			t.WakeFirstPCM = n
 		case "wake_last_elapsed_ms":
 			var n int64
 			if json.Unmarshal(raw, &n) != nil || n < 0 || n > 300000 {

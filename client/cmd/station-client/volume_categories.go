@@ -7,11 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 type categoryVolumes struct {
@@ -29,30 +30,79 @@ func defaultCategoryVolumes() categoryVolumes {
 
 func validCategoryVolume(v int) bool { return v >= 0 && v <= 100 }
 
-func loadCategoryVolumes(dir string) (categoryVolumes, error) {
-	v := defaultCategoryVolumes()
-	if dir == "" {
-		return v, nil
+// Remember one verified snapshot for the daemon, including legacy files
+// installed before the recovery copy existed. Protected by categoryVolumesMu.
+var lastVolumes struct {
+	dir    string
+	values categoryVolumes
+}
+
+func readVolumes(path string) (categoryVolumes, error) {
+	var v categoryVolumes
+	f, e := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if e != nil {
+		return v, e
 	}
-	path := filepath.Join(dir, "volumes.json")
-	st, e := os.Lstat(path)
-	if os.IsNotExist(e) {
-		return v, nil
-	}
+	defer f.Close()
+	invalid := errors.New("invalid category volume store")
+	st, e := f.Stat()
 	if e != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 || st.Size() > 4096 {
-		return v, errors.New("invalid category volume store")
+		return v, invalid
 	}
-	raw, e := os.ReadFile(path)
-	if e != nil || len(raw) > 4096 {
-		return v, errors.New("invalid category volume store")
+	raw, e := bounded(f, 4096)
+	if e != nil {
+		return v, invalid
 	}
-	got := defaultCategoryVolumes()
+	// A partial write, null or a repeated key must not restore full gain.
 	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if d.Decode(&got) != nil || !validCategoryVolume(got.Music) || !validCategoryVolume(got.Alarm) || !validCategoryVolume(got.Speech) || !validCategoryVolume(got.Timer) {
-		return v, errors.New("invalid category volume store")
+	if tok, e := d.Token(); e != nil || tok != json.Delim('{') {
+		return v, invalid
 	}
-	return got, nil
+	fields := map[string]*int{"music": &v.Music, "alarm": &v.Alarm, "speech": &v.Speech, "timer": &v.Timer}
+	for d.More() {
+		key, e := d.Token()
+		name, ok := key.(string)
+		if e != nil || !ok || fields[name] == nil {
+			return v, invalid
+		}
+		var n *int
+		if d.Decode(&n) != nil || n == nil || !validCategoryVolume(*n) {
+			return v, invalid
+		}
+		*fields[name] = *n
+		delete(fields, name)
+	}
+	if tok, e := d.Token(); e != nil || tok != json.Delim('}') || len(fields) != 0 || d.Decode(new(any)) != io.EOF {
+		return v, invalid
+	}
+	return v, nil
+}
+
+// Caller holds categoryVolumesMu. Only a genuinely new store gets the
+// installation defaults; recovery is never treated as a fresh install.
+func loadCategoryVolumes(dir string) categoryVolumes {
+	if dir == "" {
+		return defaultCategoryVolumes()
+	}
+	v, err := readVolumes(filepath.Join(dir, "volumes.json"))
+	if err == nil {
+		lastVolumes.dir, lastVolumes.values = dir, v
+		return v
+	}
+	if lastVolumes.dir == dir {
+		return lastVolumes.values
+	}
+	v, backupErr := readVolumes(filepath.Join(dir, "volumes.last-good.json"))
+	if backupErr == nil {
+		lastVolumes.dir, lastVolumes.values = dir, v
+		return v
+	}
+	if os.IsNotExist(err) && os.IsNotExist(backupErr) {
+		return defaultCategoryVolumes()
+	}
+	v = defaultCategoryVolumes()
+	v.Speech = 30
+	return v
 }
 
 func saveCategoryVolumes(dir string, v categoryVolumes) error {
@@ -63,17 +113,25 @@ func saveCategoryVolumes(dir string, v categoryVolumes) error {
 	if e != nil {
 		return e
 	}
-	return atomicWrite(filepath.Join(dir, "volumes.json"), b)
+	if e = atomicWrite(filepath.Join(dir, "volumes.json"), b); e != nil {
+		return e
+	}
+	lastVolumes.dir, lastVolumes.values = dir, v
+	// The primary setting is committed. A failed backup must not prompt a
+	// caller to repeat a relative volume change.
+	if e = atomicWrite(filepath.Join(dir, "volumes.last-good.json"), b); e != nil {
+		logWarnf("volume: could not refresh recovery copy")
+	}
+	return nil
 }
 
 func categoryVolume(dir, target string) int {
 	if target != "music" && target != "alarm" && target != "speech" && target != "timer" {
 		return 100
 	}
-	v, e := loadCategoryVolumes(dir)
-	if e != nil {
-		return 100
-	}
+	categoryVolumesMu.Lock()
+	defer categoryVolumesMu.Unlock()
+	v := loadCategoryVolumes(dir)
 	switch target {
 	case "music":
 		return v.Music
@@ -92,10 +150,7 @@ func updateCategoryVolume(dir, op, target string, value *int) (msg string, value
 	}
 	categoryVolumesMu.Lock()
 	defer categoryVolumesMu.Unlock()
-	v, e := loadCategoryVolumes(dir)
-	if e != nil {
-		v = defaultCategoryVolumes()
-	}
+	v := loadCategoryVolumes(dir)
 	get := func() int {
 		switch target {
 		case "music":
@@ -153,75 +208,96 @@ func updateCategoryVolume(dir, op, target string, value *int) (msg string, value
 	default:
 		return "", 0, errors.New("unsupported volume operation")
 	}
-	if e = saveCategoryVolumes(dir, v); e != nil {
+	if e := saveCategoryVolumes(dir, v); e != nil {
 		return "", 0, e
 	}
 	return fmt.Sprintf("Громкость %s установлена на %d процентов.", label, get()), get(), nil
 }
 
-// scaleWAVPCM returns a copy with 16-bit PCM samples attenuated. Non-PCM16
-// containers are returned unchanged rather than corrupted.
-func scaleWAVPCM(b []byte, percent int) []byte {
-	if percent >= 100 || len(b) < 44 || string(b[:4]) != "RIFF" || string(b[8:12]) != "WAVE" {
+// Use basis points until the final PCM sample. Rounding the squared
+// speech curve to whole percents would silence settings 1 through 9.
+func speechGainBP(percent int) int {
+	p := min(100, max(0, percent))
+	return p * p
+}
+
+// Whole percents are for human-readable diagnostics only.
+func speechGainPercent(percent int) int { return speechGainBP(percent) / 100 }
+
+func attenuatePCM16(pcm []byte, gainBP int) {
+	if gainBP >= 10000 {
+		return
+	}
+	if gainBP <= 0 {
+		clear(pcm)
+		return
+	}
+	for i := 0; i+1 < len(pcm); i += 2 {
+		s := int(int16(binary.LittleEndian.Uint16(pcm[i:]))) * gainBP
+		if s < 0 {
+			s -= 5000
+		} else {
+			s += 5000
+		}
+		binary.LittleEndian.PutUint16(pcm[i:], uint16(int16(s/10000)))
+	}
+}
+
+// Find the data payload independently of the order of ancillary chunks.
+// Validate external WAVs before playback; tests also use tiny PCM fixtures.
+func wavPCM16(b []byte) ([]byte, uint32) {
+	if len(b) < 44 || string(b[:4]) != "RIFF" || string(b[8:12]) != "WAVE" {
+		return nil, 0
+	}
+	var data []byte
+	var rate uint32
+	for off := 12; off+8 <= len(b); {
+		n := int(binary.LittleEndian.Uint32(b[off+4:]))
+		start := off + 8
+		if n < 0 || n > len(b)-start {
+			return nil, 0
+		}
+		p := b[start : start+n]
+		switch string(b[off : off+4]) {
+		case "fmt ":
+			if n < 16 || binary.LittleEndian.Uint16(p) != 1 || binary.LittleEndian.Uint16(p[14:]) != 16 {
+				return nil, 0
+			}
+			rate = binary.LittleEndian.Uint32(p[4:])
+		case "data":
+			data = p
+		}
+		off = start + n + n%2
+	}
+	if rate == 0 {
+		return nil, 0
+	}
+	return data, rate
+}
+
+func scaleWAVGain(b []byte, gainBP int) []byte {
+	if gainBP >= 10000 {
 		return b
 	}
-	if percent < 0 {
-		percent = 0
-	}
-	out := append([]byte(nil), b...)
-	pos := 12
-	pcm, bits := false, 0
-	for pos+8 <= len(out) {
-		id := string(out[pos : pos+4])
-		n := int(binary.LittleEndian.Uint32(out[pos+4 : pos+8]))
-		start := pos + 8
-		if n < 0 || start+n > len(out) {
-			break
-		}
-		if id == "fmt " && n >= 16 {
-			pcm = binary.LittleEndian.Uint16(out[start:start+2]) == 1
-			bits = int(binary.LittleEndian.Uint16(out[start+14 : start+16]))
-		}
-		if id == "data" {
-			if pcm && bits == 16 {
-				gain := float64(percent) / 100
-				for i := start; i+1 < start+n; i += 2 {
-					s := int16(binary.LittleEndian.Uint16(out[i : i+2]))
-					r := math.Round(float64(s) * gain)
-					if r > 32767 {
-						r = 32767
-					} else if r < -32768 {
-						r = -32768
-					}
-					binary.LittleEndian.PutUint16(out[i:i+2], uint16(int16(r)))
-				}
-			}
-			return out
-		}
-		pos = start + n + n%2
-	}
+	out := bytes.Clone(b)
+	data, _ := wavPCM16(out)
+	attenuatePCM16(data, gainBP)
 	return out
+}
+
+func scaleWAVPCM(b []byte, percent int) []byte {
+	return scaleWAVGain(b, min(100, max(0, percent))*100)
 }
 
 func playAtVolume(ctx context.Context, b []byte, percent int) error {
 	return play(ctx, scaleWAVPCM(b, percent))
 }
 
-// speechGainPercent maps a user-facing speech volume to a linear PCM gain.
-// Human loudness is roughly logarithmic, so 30% -> 9% amplitude (-21 dB),
-// 50% -> 25% (-12 dB), 100% -> 100%. Alarm/timer tones keep linear scaling.
-func speechGainPercent(percent int) int {
-	if percent <= 0 {
-		return 0
-	}
-	if percent >= 100 {
-		return 100
-	}
-	return percent * percent / 100
-}
-
 func playSpeechAtVolume(ctx context.Context, b []byte, percent int) error {
-	return playAtVolume(ctx, b, speechGainPercent(percent))
+	if !validWAV(b, false) {
+		return errors.New("invalid speech WAV")
+	}
+	return play(ctx, scaleWAVGain(b, speechGainBP(percent)))
 }
 
 func gstMusicPipelineFor(mimeType string, percent int) string {

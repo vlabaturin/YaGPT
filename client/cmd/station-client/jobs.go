@@ -147,6 +147,9 @@ func (r *jobRunner) perform(ctx context.Context, j stationJob) (string, error) {
 		return "Команда будильнику передана.", nil
 	case "listen", "listen_cancel", "dialog":
 		action := "cancel"
+		if j.Operation == "listen_cancel" && r.c.focus.cancelVoice() {
+			return "Отмена принята.", nil
+		}
 		if j.Operation == "listen" || j.Operation == "dialog" {
 			now := time.Now()
 			if r.onlineSince.IsZero() || j.Created.Before(r.onlineSince) || now.Before(j.Created) || now.Sub(j.Created) > 5*time.Second || !j.Expires.After(now) || j.Expires.Sub(j.Created) > 10*time.Second {
@@ -193,6 +196,11 @@ func (r *jobRunner) perform(ctx context.Context, j stationJob) (string, error) {
 		if e != nil {
 			return "", e
 		}
+		ctx, release, e := r.c.focus.take(ctx, focusPriorityVoice)
+		if e != nil {
+			return "", e
+		}
+		defer release()
 		// Voice replies may interrupt our own music, but never Quasar/Alice.
 		r.p.preempt(ctx, focusPriorityVoice)
 		if !audioIdle() {
@@ -202,6 +210,7 @@ func (r *jobRunner) perform(ctx context.Context, j stationJob) (string, error) {
 		if e != nil {
 			return "", e
 		}
+		defer clear(wave)
 		unlock, e := audioLock(r.c.cfg.StateDir)
 		if e != nil {
 			return "", errPlayerBusy

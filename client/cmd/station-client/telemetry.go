@@ -16,6 +16,7 @@ import (
 )
 
 type stationTelemetry struct {
+	WakeFirstPCM   *int64 `json:"wake_first_pcm_ms,omitempty"`
 	WakeListener   string `json:"wake_listener,omitempty"`
 	WakeEvent      string `json:"wake_event,omitempty"`
 	LightingState  string `json:"lighting_state,omitempty"`
@@ -159,6 +160,8 @@ func (c *client) statusWithTelemetry(ctx context.Context) (heartbeat, error) {
 	// After rollback to an older Core, send the legacy payload next time.
 	if e == nil || errors.As(e, &x) && x.status == 400 {
 		c.wake.enabled.Store(e == nil && h.WakeDiagnostics)
+		c.preconnect.Store(e == nil && h.GeminiPreconnect)
+		c.wake.stream.Store(e == nil && h.VoiceTiming)
 	}
 	if e == nil {
 		c.updateAlarmTone(h.AlarmTone)

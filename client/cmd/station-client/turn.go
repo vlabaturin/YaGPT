@@ -63,24 +63,37 @@ func (c *client) turnEngine(ctx context.Context, b []byte, execute bool, engine 
 func (c *client) turnSession(ctx context.Context, b []byte, execute bool, session string) ([]byte, error) {
 	return c.turnSessionEngine(ctx, b, execute, session, "")
 }
-func (c *client) turnSessionEngine(ctx context.Context, b []byte, execute bool, session, engine string) ([]byte, error) {
+func turnPath(b []byte, execute bool, session, engine string) (string, error) {
+	if engine != "" && engine != "gemini" && engine != "gpt" {
+		return "", errors.New("invalid wake engine")
+	}
 	if !validWAV(b, true) {
-		return nil, errors.New("invalid input WAV")
+		return "", errors.New("invalid input WAV")
 	}
 	p := "/turn?execute=" + strconv.FormatBool(execute)
 	if session != "" {
 		if !opaqueJobID.MatchString(session) {
-			return nil, errors.New("invalid dialogue ID")
+			return "", errors.New("invalid dialogue ID")
 		}
 		p += "&session_id=" + session
 	}
 	if engine != "" {
 		p += "&engine=" + engine
 	}
+	return p, nil
+}
+func (c *client) turnSessionEngine(ctx context.Context, b []byte, execute bool, session, engine string) ([]byte, error) {
+	p, e := turnPath(b, execute, session, engine)
+	if e != nil {
+		return nil, e
+	}
 	audio, h, e := c.requestFull(ctx, "POST", p, "audio/wav", b, maxOutput)
 	if e != nil {
 		return nil, e
 	} // Never auto-replay a turn: a command may already be committed.
+	return c.resolveTurn(ctx, audio, h, execute)
+}
+func (c *client) resolveTurn(ctx context.Context, audio []byte, h http.Header, execute bool) ([]byte, error) {
 	if !strings.HasPrefix(h.Get("Content-Type"), "audio/wav") || !validWAV(audio, false) {
 		return nil, errors.New("invalid response WAV")
 	}

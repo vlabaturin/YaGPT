@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// turnStream is a preview-only SSE envelope around one full voice response.
+// turnStream is a preview-only SSE stream; it never grants tool access.
 func (d *deviceGateway) turnStream(s *core, h http.Handler, c deviceConfig, w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var id [16]byte
@@ -58,19 +58,7 @@ func (d *deviceGateway) turnStream(s *core, h http.Handler, c deviceConfig, w ht
 			fail(w, 400, "invalid_audio", "Expected mono PCM16 16 kHz WAV, up to 20 seconds")
 			return
 		}
-		reply, e := s.exchangeVoiceEngine(ctx, audio, h, engine, false)
-		if ctx.Err() != nil {
-			fail(w, 408, "turn_cancelled", "Turn cancelled")
-			return
-		}
-		if e != nil {
-			voiceFailure(w, e)
-			return
-		}
-		if len(reply) > 2<<20 || validWav(reply, false) != nil {
-			fail(w, 502, "voice_bridge_failed", "Invalid voice bridge reply")
-			return
-		}
+		defer clear(audio)
 		started := false
 		send := func(kind string, value any) error {
 			if !started {
@@ -88,10 +76,51 @@ func (d *deviceGateway) turnStream(s *core, h http.Handler, c deviceConfig, w ht
 			}
 			return http.NewResponseController(w).Flush()
 		}
-		if e = send("audio", map[string]any{"index": 0, "wav": reply}); e != nil {
+		chunks := 0
+		if g := s.streamGemini(ctx, engine); g != nil {
+			preview := previewStream{send: func(k string, v any) error {
+				first := !started
+				if err := send(k, v); err != nil {
+					return err
+				}
+				if first {
+					d.firstAudio(start)
+				}
+				return nil
+			}}
+			rs := geminiResampler{emit: preview.emit}
+			_, e = g.exchange(ctx, audio, nil, rs.write)
+			if e == nil {
+				e = rs.finish()
+			}
+			if e == nil {
+				e = preview.finish()
+			}
+			chunks = preview.chunks
+		} else {
+			var reply []byte
+			reply, e = s.exchangeVoiceEngine(ctx, audio, h, engine, false)
+			if e == nil && (len(reply) > 2<<20 || validWav(reply, false) != nil) {
+				fail(w, 502, "voice_bridge_failed", "Invalid voice bridge reply")
+				return
+			}
+			if e == nil && ctx.Err() == nil {
+				e = send("audio", map[string]any{"index": 0, "wav": reply})
+				chunks = 1
+			}
+		}
+		if ctx.Err() != nil || e != nil || chunks == 0 {
+			switch {
+			case started:
+				_ = send("error", map[string]any{"code": "voice_stream_failed", "chunks": chunks})
+			case ctx.Err() != nil:
+				fail(w, 408, "turn_cancelled", "Turn cancelled")
+			default:
+				voiceFailure(w, e)
+			}
 			return
 		}
-		if send("completed", map[string]int{"chunks": 1}) == nil {
+		if send("completed", map[string]int{"chunks": chunks}) == nil {
 			d.turnOK.Add(1)
 			outcome = "ok"
 		}

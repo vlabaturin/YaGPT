@@ -121,6 +121,17 @@ func (d *deviceGateway) turn(s *core, h http.Handler, c deviceConfig, w http.Res
 			fail(w, 400, "invalid_audio", "Expected mono PCM16 16 kHz WAV, up to 20 seconds")
 			return
 		}
+		defer clear(audio)
+		w.Header().Add("Vary", "Accept")
+		if r.Header.Get("Accept") == devicePCMType {
+			if g := s.streamGemini(ctx, engine); g != nil {
+				if d.pcmTurn(ctx, w, g, audio, s.turnTools(h, q.Get("execute") == "true"), start) {
+					d.turnOK.Add(1)
+					outcome = "ok"
+				}
+				return
+			}
+		}
 		reply, e := s.exchangeVoiceEngine(ctx, audio, h, engine, q.Get("execute") == "true")
 		if !active() {
 			return

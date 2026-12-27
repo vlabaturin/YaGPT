@@ -230,6 +230,10 @@ func (s *alarmStore) change(id, action string, expected *time.Time, seconds int)
 			if v.Kind != "timer" {
 				return alarm{}, &alarmProblem{409, "not_timer", "Pause is supported for timers only"}
 			}
+			// A delayed retry belongs to this transition, not to an
+			// older snooze retained on the same timer ID.
+			previous := v.DueAt
+			v.LastDue = &previous
 			if action == "pause" {
 				if v.Paused {
 					return alarm{}, &alarmProblem{409, "already_paused", "Timer already paused"}
@@ -434,7 +438,16 @@ func (s *core) registerAlarms(m *http.ServeMux) {
 	for _, action := range []string{"pause", "resume"} {
 		action := action
 		m.HandleFunc("POST /v1/alarms/{id}/"+action, s.protected(func(w http.ResponseWriter, r *http.Request) {
-			v, p := a.change(r.PathValue("id"), action, nil, 0)
+			var expected *time.Time
+			if r.URL.Query().Has("due_at") {
+				due, e := time.Parse(time.RFC3339Nano, r.URL.Query().Get("due_at"))
+				if e != nil {
+					fail(w, 400, "invalid_occurrence", "due_at must be RFC3339")
+					return
+				}
+				expected = &due
+			}
+			v, p := a.change(r.PathValue("id"), action, expected, 0)
 			if p != nil {
 				p.write(w)
 				return

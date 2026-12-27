@@ -43,28 +43,33 @@ type config struct {
 	AlarmTone      string `json:"alarm_tone,omitempty"`
 	LogLevel       string `json:"log_level,omitempty"`
 	DisableWake    bool   `json:"disable_wake,omitempty"`
+	LocalBargeIn   bool   `json:"local_barge_in,omitempty"`
 	LocalWakeModel string `json:"local_wake_model,omitempty"`
 }
 type client struct {
-	wake      wakeMonitor
-	jobsReady atomic.Bool
-	metrics   stationMetricCache
-	alarmTone atomic.Pointer[string]
-	lighting  atomic.Pointer[lightingStatus]
-	cfg       config
-	http      *http.Client
-	base      string
+	focus      audioFocus
+	wake       wakeMonitor
+	preconnect atomic.Bool
+	jobsReady  atomic.Bool
+	metrics    stationMetricCache
+	alarmTone  atomic.Pointer[string]
+	lighting   atomic.Pointer[lightingStatus]
+	cfg        config
+	http       *http.Client
+	base       string
 }
 type heartbeat struct {
-	ID              string    `json:"id"`
-	Version         string    `json:"version"`
-	Provider        string    `json:"provider"`
-	Timezone        string    `json:"timezone"`
-	Status          string    `json:"status"`
-	ServerTime      time.Time `json:"server_time"`
-	AlarmTone       string    `json:"alarm_tone,omitempty"`
-	LogLevel        string    `json:"log_level,omitempty"`
-	WakeDiagnostics bool      `json:"wake_diagnostics,omitempty"`
+	VoiceTiming      bool      `json:"voice_timing,omitempty"`
+	GeminiPreconnect bool      `json:"gemini_preconnect,omitempty"`
+	ID               string    `json:"id"`
+	Version          string    `json:"version"`
+	Provider         string    `json:"provider"`
+	Timezone         string    `json:"timezone"`
+	Status           string    `json:"status"`
+	ServerTime       time.Time `json:"server_time"`
+	AlarmTone        string    `json:"alarm_tone,omitempty"`
+	LogLevel         string    `json:"log_level,omitempty"`
+	WakeDiagnostics  bool      `json:"wake_diagnostics,omitempty"`
 }
 
 func bounded(r io.Reader, n int64) ([]byte, error) {
@@ -147,27 +152,38 @@ func safeCode(s string) string {
 	}
 	return s
 }
-func (c *client) requestFull(ctx context.Context, method, path, ctype string, b []byte, limit int64) ([]byte, http.Header, error) {
+func (c *client) openRequest(ctx context.Context, method, path, ctype, accept string, b []byte) (*http.Response, error) {
 	r, e := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(b))
 	if e != nil {
-		return nil, nil, e
+		return nil, e
 	}
 	r.Header.Set("Authorization", "Bearer "+c.cfg.Token)
 	r.Header.Set("X-Device-ID", c.cfg.ID)
 	if ctype != "" {
 		r.Header.Set("Content-Type", ctype)
 	}
+	if accept != "" {
+		r.Header.Set("Accept", accept)
+	}
 	res, e := c.http.Do(r)
 	if e != nil {
-		return nil, nil, errVoiceTransport
+		return nil, errVoiceTransport
 	}
-	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		defer res.Body.Close()
 		raw, _ := bounded(res.Body, 8192)
 		var v struct{ Error struct{ Code string } }
 		_ = json.Unmarshal(raw, &v)
-		return nil, nil, apiFailure{res.StatusCode, safeCode(v.Error.Code)}
+		return nil, apiFailure{res.StatusCode, safeCode(v.Error.Code)}
 	}
+	return res, nil
+}
+func (c *client) requestFull(ctx context.Context, method, path, ctype string, b []byte, limit int64) ([]byte, http.Header, error) {
+	res, e := c.openRequest(ctx, method, path, ctype, "", b)
+	if e != nil {
+		return nil, nil, e
+	}
+	defer res.Body.Close()
 	raw, e := bounded(res.Body, limit)
 	return raw, res.Header.Clone(), e
 }
@@ -475,6 +491,11 @@ func runTalk(parent context.Context, c *client, args []string) (result error) {
 	if (*file == "") == (!*rec) || (*out == "" && !*doPlay) {
 		return errors.New("choose --file or --record, and --out or --play")
 	}
+	parent, release, e := c.focus.take(parent, focusPriorityVoice)
+	if e != nil {
+		return e
+	}
+	defer release()
 	unlock, e := audioLock(c.cfg.StateDir)
 	if e != nil {
 		return e
@@ -501,7 +522,7 @@ func runTalk(parent context.Context, c *client, args []string) (result error) {
 			}
 			i.set(ctx, phase)
 		}
-		localVoiceFeedback(ctx, result, *doPlay && *indicate)
+		localVoiceFeedback(ctx, result, *doPlay && *indicate, c.cfg.StateDir)
 	}()
 	var b []byte
 	if *rec && *pdm {
@@ -536,6 +557,16 @@ func runTalk(parent context.Context, c *client, args []string) (result error) {
 	supported, checkErr := c.turnSupported(ctx)
 	if checkErr != nil {
 		return checkErr
+	}
+	if supported && *doPlay && *out == "" {
+		output := c.speechOutput(func(int) { i.set(ctx, "SPEAKING") })
+		if e = output.play(ctx, func(turn context.Context, sink speechSink) error {
+			return c.receiveSpeech(turn, b, *execute, *session, "", sink)
+		}); e != nil {
+			return e
+		}
+		fmt.Println("voice request complete")
+		return nil
 	}
 	if supported {
 		audio, e = c.turnSession(ctx, b, *execute, *session)

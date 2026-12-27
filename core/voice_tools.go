@@ -959,7 +959,7 @@ func voiceWAVExecute(w http.ResponseWriter, r *http.Request) (bool, bool) {
 	return q.Get("execute") == "true", true
 }
 
-func (s *core) exchangeVoiceEngine(ctx context.Context, wav []byte, h http.Handler, engine string, execute bool) ([]byte, error) {
+func (s *core) turnTools(h http.Handler, execute bool) voiceToolFunc {
 	var tool voiceToolFunc
 	if execute {
 		tool = func(tc context.Context, name string, args map[string]any) (map[string]any, error) {
@@ -978,6 +978,11 @@ func (s *core) exchangeVoiceEngine(ctx context.Context, wav []byte, h http.Handl
 			return res, err
 		}
 	}
+	return tool
+}
+
+func (s *core) exchangeVoiceEngine(ctx context.Context, wav []byte, h http.Handler, engine string, execute bool) ([]byte, error) {
+	tool := s.turnTools(h, execute)
 	if engine != "" {
 		if er, ok := s.voice.(interface {
 			ExchangeWithEngine(context.Context, []byte, voiceToolFunc, string) ([]byte, error)

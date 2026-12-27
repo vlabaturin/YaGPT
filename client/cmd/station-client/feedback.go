@@ -133,6 +133,8 @@ func emitVoiceFeedback(ctx context.Context, e error, playAndIndicate bool, allow
 		_ = output(ctx, b)
 	}
 }
-func localVoiceFeedback(ctx context.Context, e error, playAndIndicate bool) {
-	emitVoiceFeedback(ctx, e, playAndIndicate, func() bool { return micEnabled() && audioIdle() }, func(k feedbackKind) []byte { return trustedFeedback(feedbackDir, k) }, play)
+func localVoiceFeedback(ctx context.Context, e error, playAndIndicate bool, dir string) {
+	emitVoiceFeedback(ctx, e, playAndIndicate, func() bool { return micEnabled() && audioIdle() }, func(k feedbackKind) []byte { return trustedFeedback(feedbackDir, k) }, func(ctx context.Context, wav []byte) error {
+		return playSpeechAtVolume(ctx, wav, categoryVolume(dir, "speech"))
+	})
 }

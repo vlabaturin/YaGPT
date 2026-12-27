@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
 
+	"yagpt-client/internal/speechvad"
 	"yagpt-client/internal/spotter"
 )
 
@@ -165,6 +165,7 @@ func wakeBlockReason(stateDir string) string {
 }
 
 type wakeRequest struct {
+	ended  time.Time
 	kind   string
 	wav    []byte
 	follow bool
@@ -189,7 +190,7 @@ func (c *client) runWakeServerWorker(parent context.Context, local *spotter.Dete
 	ringing := alarmActive(c.cfg.StateDir)
 	recCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	rec := exec.CommandContext(recCtx, "/usr/bin/arecord", "-q", "-D", "default", "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "6")
+	rec := wakeRecorder(recCtx)
 	raw, err := rec.StdoutPipe()
 	if err != nil {
 		return err
@@ -224,16 +225,18 @@ func (c *client) runWakeServerWorker(parent context.Context, local *spotter.Dete
 		return nil
 	}
 	c.wake.listener("processing")
+	if local != nil {
+		if !conditionQuestion(req.wav) {
+			c.wake.event("filtered")
+			return nil
+		}
+	}
 	if req.follow && !wakeFollowSpeechOK(ctx, c, req.wav) {
 		c.wake.event("filtered")
 		return nil
 	}
 	if ctx.Err() == nil && wakeBlockReason(c.cfg.StateDir) == "" && !alarmActive(c.cfg.StateDir) {
-		if wakeTurn(ctx, c, req.wav, req.kind) {
-			c.wake.event("played")
-		} else {
-			c.wake.event("turn_failed")
-		}
+		c.wake.event(wakeTurn(ctx, c, req, local))
 	}
 	return nil
 }
@@ -243,6 +246,7 @@ func (c *client) runWakeServerWorker(parent context.Context, local *spotter.Dete
 func (c *client) readWake(ctx context.Context, raw io.Reader, src wakeInput) (wakeRequest, error) {
 	var empty wakeRequest
 	var mixer wakeMixer
+	var vad speechvad.Detector
 	next := func() (wakeFrame, error) { return mixer.read(raw) }
 	// The local detector never blocks on a remote wake check. Read directly
 	// there, and for offline readers that cannot safely be interrupted.
@@ -259,11 +263,12 @@ func (c *client) readWake(ctx context.Context, raw io.Reader, src wakeInput) (wa
 	}
 	var listen *wakePhase
 	defer func() { listen.stop() }()
-	var deadline time.Time
+	var deadline, ended time.Time
 	var questionKind string
 	var separate bool
 	var heard string
 	afterName := 0
+	ringCandidate := 0
 	quietLeft := 0
 	canDispatch := func() bool {
 		return ctx.Err() == nil && src.allowed() && (src.confirm == nil || src.confirm())
@@ -277,7 +282,7 @@ func (c *client) readWake(ctx context.Context, raw io.Reader, src wakeInput) (wa
 			return empty
 		}
 		logInfof("wake question: kind=%s ms=%d separate=%t", questionKind, len(seg.pcm)/16, separate)
-		return wakeRequest{kind: questionKind, wav: wavFromPCM16k(seg.pcm), follow: separate}
+		return wakeRequest{ended: ended, kind: questionKind, wav: wavFromPCM16k(seg.pcm), follow: separate}
 	}
 	for {
 		frame, err := next()
@@ -296,6 +301,15 @@ func (c *client) readWake(ctx context.Context, raw io.Reader, src wakeInput) (wa
 			return empty, errors.New("wake capture stopped")
 		}
 		speech := frame.speech
+		if src.local != nil {
+			active := vad.Active(frame.pcm, speech)
+			// A separate question may have a steady vowel. Recheck
+			// its acoustic content before any provider handoff.
+			speech = active || (questionKind != "" && speech)
+		}
+		if speech {
+			ended = frame.at
+		}
 		// A rejected three-second prefix does not end continuous speech.
 		// Keep only silence for pre-roll until the next real boundary.
 		if quietLeft > 0 {
@@ -320,6 +334,7 @@ func (c *client) readWake(ctx context.Context, raw io.Reader, src wakeInput) (wa
 			}
 			return question(), nil
 		}
+		var ringMatch string
 		if src.local != nil && len(added) > 0 {
 			// Latch the opening name. A later word in the request (e.g.
 			// "пауза") must not replace the chosen assistant.
@@ -335,7 +350,13 @@ func (c *client) readWake(ctx context.Context, raw io.Reader, src wakeInput) (wa
 					listen = startWakePhase(ctx, "LISTENING")
 				}
 				if src.ringing && (hit.Kind == "stop" || hit.Kind == "snooze") {
-					done = true
+					// Briefly allow the end of "стопка" to disambiguate
+					// it from "стоп", but do not require silence over a tone.
+					ringCandidate++
+					if seg.quiet == 12 || ringCandidate%22 == 0 {
+						ringMatch, _ = seg.classifyLocal("", 0, hit, true)
+						done = done || ringMatch != ""
+					}
 				}
 			}
 		}
@@ -346,10 +367,14 @@ func (c *client) readWake(ctx context.Context, raw io.Reader, src wakeInput) (wa
 		var match wakeMatch
 		if src.local != nil {
 			hit := src.local.Result()
-			match.Kind = hit.Kind
-			if match.Kind == "gemini" || match.Kind == "gpt" {
-				match.Kind = heard // empty if a name first appeared too late
+			var more bool
+			if ringMatch != "" {
+				match.Kind = ringMatch
+			} else {
+				match.Kind, more = seg.classifyLocal(heard, afterName, hit, src.ringing)
 			}
+			match.HasQuestion = &more
+			ringCandidate = 0
 			logDebugf("wake local: class=%d score=%.4f threshold=%.4f ms=%d", hit.Class, hit.Score, hit.Threshold, ms)
 			src.local.Reset()
 		} else {
@@ -405,14 +430,9 @@ func (c *client) readWake(ctx context.Context, raw io.Reader, src wakeInput) (wa
 		if match.HasQuestion != nil {
 			direct = *match.HasQuestion
 		}
-		if src.local != nil {
-			// Do not treat a long pronunciation plus pre-roll and trailing silence
-			// as a question. Count new voiced frames after the name was detected.
-			direct = afterName >= 20
-		}
-		if direct && (src.local != nil || len(seg.pcm) < wakeMaxUtt || seg.quiet >= wakeSilence) {
+		if direct && (len(seg.pcm) < wakeMaxUtt || len(seg.pcm) >= wakeMaxFu || seg.quiet >= wakeSilence) {
 			logInfof("wake direct question: kind=%s ms=%d", kind, ms)
-			return wakeRequest{kind: kind, wav: wavFromPCM16k(seg.pcm)}, nil
+			return wakeRequest{ended: ended, kind: kind, wav: wavFromPCM16k(seg.pcm)}, nil
 		}
 		if heard == "" {
 			listen = startWakePhase(ctx, "LISTENING")
@@ -424,6 +444,14 @@ func (c *client) readWake(ctx context.Context, raw io.Reader, src wakeInput) (wa
 		questionKind, separate = kind, !direct
 		if separate {
 			seg.reset()
+			if kind == "gemini" && c.preconnect.Load() {
+				warmCtx, cancel := context.WithTimeout(ctx, 1800*time.Millisecond)
+				defer cancel()
+				go func() {
+					defer cancel()
+					_, _, _ = c.request(warmCtx, "POST", "/turn/prepare", "", nil, 1024)
+				}()
+			}
 		}
 		remaining := time.Duration(wakeMaxFu-len(seg.pcm)) * time.Second / 16000
 		deadline = frame.at.Add(remaining)

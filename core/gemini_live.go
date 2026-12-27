@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +20,7 @@ import (
 // geminiVoice uses the official Gemini Live API (BidiGenerateContent) over
 // WebSocket with a server-side Google AI Studio API key.
 type geminiVoice struct {
+	warm         *geminiWarm
 	keyPath      string
 	endpoint     string
 	model        string
@@ -28,6 +30,8 @@ type geminiVoice struct {
 
 var errGeminiNotConfigured = errors.New("gemini live api key is not configured")
 var errGeminiTimeout = errors.New("gemini response timeout")
+var errGeminiRateLimit = errors.New("gemini rate limited")
+var errGeminiAudio = errors.New("invalid Gemini audio format")
 
 type voiceToolFunc func(ctx context.Context, name string, args map[string]any) (map[string]any, error)
 
@@ -279,7 +283,7 @@ func geminiWaitEnv(name string, def time.Duration) time.Duration {
 }
 
 func geminiRetryable(err error) bool {
-	if err == nil || errors.Is(err, errGeminiNotConfigured) || errors.Is(err, errWav) {
+	if err == nil || errors.Is(err, errGeminiRateLimit) || errors.Is(err, errGeminiAudio) || errors.Is(err, errGeminiNotConfigured) || errors.Is(err, errWav) {
 		return false
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -289,6 +293,19 @@ func geminiRetryable(err error) bool {
 }
 
 func (g *geminiVoice) ExchangeWithTools(ctx context.Context, wav []byte, tool voiceToolFunc) ([]byte, error) {
+	return g.exchange(ctx, wav, tool, nil)
+}
+
+// emit borrows an even-length 24 kHz mono PCM16 frame until it returns.
+// Once any frame has reached the sink, retries could duplicate speech just
+// like a tool retry could duplicate a command.
+type geminiPCMFunc func([]byte) error
+
+func (g *geminiVoice) exchange(ctx context.Context, wav []byte, tool voiceToolFunc, emit geminiPCMFunc) ([]byte, error) {
+	delivered := false
+	if sink := emit; sink != nil {
+		emit = func(frame []byte) error { delivered = true; return sink(frame) }
+	}
 	// A tool can commit before the websocket or its response is lost.
 	// Retrying that audio (even on another model) could repeat the action.
 	invoked := false
@@ -298,9 +315,9 @@ func (g *geminiVoice) ExchangeWithTools(ctx context.Context, wav []byte, tool vo
 			return run(tc, name, args)
 		}
 	}
-	out, err := g.exchangeOnce(ctx, wav, tool)
-	if err != nil && invoked {
-		logWarnf("gemini: reply failed after tool call; exchange not retried")
+	out, err := g.exchangeOncePCM(ctx, wav, tool, emit)
+	if err != nil && (invoked || delivered) {
+		logWarnf("gemini: exchange not retried after tool or audio delivery")
 		return nil, err
 	}
 	if err != nil && ctx.Err() == nil && geminiRetryable(err) {
@@ -311,12 +328,16 @@ func (g *geminiVoice) ExchangeWithTools(ctx context.Context, wav []byte, tool vo
 		logWarnf("gemini: retrying exchange reason=%s model=%s", voiceFailureLabel(err, nil), next)
 		g2 := *g
 		g2.model = next
-		return g2.exchangeOnce(ctx, wav, tool)
+		return g2.exchangeOncePCM(ctx, wav, tool, emit)
 	}
 	return out, err
 }
 
 func (g *geminiVoice) exchangeOnce(ctx context.Context, wav []byte, tool voiceToolFunc) ([]byte, error) {
+	return g.exchangeOncePCM(ctx, wav, tool, nil)
+}
+
+func (g *geminiVoice) exchangeOncePCM(ctx context.Context, wav []byte, tool voiceToolFunc, emit geminiPCMFunc) ([]byte, error) {
 	start := time.Now()
 	if validWav(wav, true) != nil {
 		return nil, errWav
@@ -336,12 +357,22 @@ func (g *geminiVoice) exchangeOnce(ctx context.Context, wav []byte, tool voiceTo
 	q := u.Query()
 	q.Set("key", key)
 	u.RawQuery = q.Encode()
-	conn, response, e := websocket.Dial(ctx, u.String(), nil)
+	dialCtx, cancelDial := context.WithTimeout(ctx, geminiWaitEnv("YAGPT_GEMINI_SETUP_TIMEOUT_MS", 6*time.Second))
+	conn, response, e := websocket.Dial(dialCtx, u.String(), g.dialOptions())
+	cancelDial()
 	if e != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		logWarnf("gemini: dial failed: %s", voiceFailureLabel(e, response))
+		if response != nil {
+			switch response.StatusCode {
+			case 401, 403:
+				return nil, errGeminiNotConfigured
+			case 429:
+				return nil, errGeminiRateLimit
+			}
+		}
 		return nil, errors.New("gemini websocket dial failed")
 	}
 	logDebugf("gemini: ws connected model=%s voice=%s", g.model, g.voice)
@@ -395,14 +426,13 @@ func (g *geminiVoice) exchangeOnce(ctx context.Context, wav []byte, tool voiceTo
 	var out []byte
 	var calls geminiToolCalls
 	afterTool := false
-	firstEvent := true
-	firstAudio := false
+	received := 0
+	// Metadata and keepalives are not progress; never restart the first-audio
+	// budget for unrelated frames.
+	wait := geminiWaitEnv("YAGPT_GEMINI_FIRST_TIMEOUT_MS", 8*time.Second)
+	deadline := time.Now().Add(wait)
 	for {
-		wait := geminiWaitEnv("YAGPT_GEMINI_FIRST_TIMEOUT_MS", 8*time.Second)
-		if afterTool {
-			wait = geminiWaitEnv("YAGPT_GEMINI_TOOL_TIMEOUT_MS", 20*time.Second)
-		}
-		readCtx, cancelRead := context.WithTimeout(ctx, wait)
+		readCtx, cancelRead := context.WithDeadline(ctx, deadline)
 		typ, msg, e := conn.Read(readCtx)
 		cancelRead()
 		if e != nil {
@@ -410,17 +440,23 @@ func (g *geminiVoice) exchangeOnce(ctx context.Context, wav []byte, tool voiceTo
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if firstEvent {
+			if errors.Is(e, context.DeadlineExceeded) || !time.Now().Before(deadline) {
 				logWarnf("gemini: no response within %d ms (model=%s)", wait.Milliseconds(), g.model)
 				return nil, errGeminiTimeout
 			}
 			return nil, errors.New("gemini stream ended")
 		}
-		firstEvent = false
 		if typ != websocket.MessageText && typ != websocket.MessageBinary {
 			continue
 		}
 		var ev struct {
+			ToolCall *struct {
+				FunctionCalls []struct {
+					ID   string
+					Name string
+					Args map[string]any
+				}
+			}
 			Error *struct {
 				Code    int    `json:"code"`
 				Status  string `json:"status"`
@@ -443,26 +479,20 @@ func (g *geminiVoice) exchangeOnce(ctx context.Context, wav []byte, tool voiceTo
 		}
 		if ev.Error != nil {
 			logWarnf("gemini live error: code=%d status=%q", ev.Error.Code, voiceProviderCode(ev.Error.Status))
+			if ev.Error.Code == 429 {
+				return nil, errGeminiRateLimit
+			}
 			if ev.Error.Code == 401 || ev.Error.Code == 403 || strings.Contains(strings.ToLower(ev.Error.Message), "api key") {
 				return nil, errGeminiNotConfigured
 			}
 			return nil, errors.New("gemini live api error")
 		}
-		var tc struct {
-			ToolCall *struct {
-				FunctionCalls []struct {
-					ID   string         "json:\"id\""
-					Name string         "json:\"name\""
-					Args map[string]any "json:\"args\""
-				} "json:\"functionCalls\""
-			} "json:\"toolCall\""
-		}
-		if json.Unmarshal(msg, &tc) == nil && tc.ToolCall != nil && len(tc.ToolCall.FunctionCalls) > 0 {
-			if len(tc.ToolCall.FunctionCalls) > maxGeminiCalls {
+		if ev.ToolCall != nil && len(ev.ToolCall.FunctionCalls) > 0 {
+			if len(ev.ToolCall.FunctionCalls) > maxGeminiCalls {
 				return nil, errors.New("too many Gemini tool calls")
 			}
-			responses := make([]map[string]any, 0, len(tc.ToolCall.FunctionCalls))
-			for _, call := range tc.ToolCall.FunctionCalls {
+			responses := make([]map[string]any, 0, len(ev.ToolCall.FunctionCalls))
+			for _, call := range ev.ToolCall.FunctionCalls {
 				item, err := calls.response(ctx, tool, call.ID, call.Name, call.Args)
 				if err != nil {
 					return nil, err
@@ -473,7 +503,9 @@ func (g *geminiVoice) exchangeOnce(ctx context.Context, wav []byte, tool voiceTo
 				return nil, errors.New("gemini tool response failed")
 			}
 			afterTool = true
-			logDebugf("gemini: tool call handled count=%d", len(tc.ToolCall.FunctionCalls))
+			wait = geminiWaitEnv("YAGPT_GEMINI_TOOL_TIMEOUT_MS", 20*time.Second)
+			deadline = time.Now().Add(wait)
+			logDebugf("gemini: tool call handled count=%d", len(ev.ToolCall.FunctionCalls))
 			continue
 		}
 		if ev.ServerContent != nil {
@@ -482,30 +514,50 @@ func (g *geminiVoice) exchangeOnce(ctx context.Context, wav []byte, tool voiceTo
 					if part.InlineData == nil || !strings.HasPrefix(part.InlineData.MimeType, "audio/") {
 						continue
 					}
+					mimeType, params, err := mime.ParseMediaType(part.InlineData.MimeType)
+					if err != nil || mimeType != "audio/pcm" || params["rate"] != "" && params["rate"] != "24000" || params["channels"] != "" && params["channels"] != "1" {
+						return nil, errGeminiAudio
+					}
+					if base64.StdEncoding.DecodedLen(len(part.InlineData.Data)) > maxReply-received+2 {
+						return nil, errGeminiAudio
+					}
 					b, e := base64.StdEncoding.DecodeString(part.InlineData.Data)
-					if e != nil {
-						return nil, errors.New("gemini invalid audio")
+					if e != nil || len(b)%2 != 0 || received+len(b) > maxReply {
+						return nil, errGeminiAudio
 					}
-					if len(out)+len(b) > maxReply {
-						return nil, errors.New("gemini response too large")
+					if len(b) == 0 {
+						continue
 					}
-					if !firstAudio {
-						firstAudio = true
+					if received == 0 {
 						logDebugf("gemini: first audio ms=%d", time.Since(start).Milliseconds())
 					}
+					received += len(b)
 					afterTool = false
-					out = append(out, b...)
+					if emit != nil {
+						err = emit(b)
+						clear(b)
+						if err != nil {
+							return nil, err
+						}
+					} else {
+						out = append(out, b...)
+					}
+					wait = geminiWaitEnv("YAGPT_GEMINI_FIRST_TIMEOUT_MS", 8*time.Second)
+					deadline = time.Now().Add(wait)
 				}
 			}
 			if ev.ServerContent.TurnComplete {
-				if len(out) == 0 {
+				if received == 0 {
 					if afterTool {
 						continue
 					}
 					logWarnf("gemini: turn complete without audio")
 					return nil, errRealtimeNoAudio
 				}
-				logInfof("gemini: reply ok bytes=%d ms=%d", len(out), time.Since(start).Milliseconds())
+				logInfof("gemini: reply ok bytes=%d ms=%d", received, time.Since(start).Milliseconds())
+				if emit != nil {
+					return nil, nil
+				}
 				reply := resamplePCM16(out, 24000, bridgeRate)
 				return encodePCMWAV(reply, bridgeRate), nil
 			}
@@ -548,6 +600,9 @@ func (g *geminiVoice) waitSetup(ctx context.Context, conn *websocket.Conn) error
 		}
 		if ev.Error != nil {
 			logWarnf("gemini setup error: code=%d status=%q", ev.Error.Code, voiceProviderCode(ev.Error.Status))
+			if ev.Error.Code == 429 {
+				return errGeminiRateLimit
+			}
 			if ev.Error.Code == 401 || ev.Error.Code == 403 {
 				return errGeminiNotConfigured
 			}

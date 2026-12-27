@@ -59,7 +59,9 @@ func voiceFailure(w http.ResponseWriter, e error) {
 		fail(w, 422, "no_speech", "No speech in the voice reply")
 	case errors.Is(e, errVoiceBridgeUnavailable):
 		fail(w, 503, "voice_bridge_unavailable", "Voice engine is not ready")
-	case errors.Is(e, errVoiceBridgeTimeout):
+	case errors.Is(e, errGeminiRateLimit):
+		fail(w, 429, "voice_rate_limit", "Voice provider rate limit reached")
+	case errors.Is(e, errGeminiTimeout), errors.Is(e, errVoiceBridgeTimeout):
 		fail(w, 504, "voice_bridge_timeout", "Voice did not answer in time")
 	default:
 		fail(w, 502, "voice_failed", "Voice request failed")

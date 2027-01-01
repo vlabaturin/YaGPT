@@ -63,6 +63,10 @@ func (c *client) receiveSpeech(ctx context.Context, input []byte, execute bool, 
 		return err
 	}
 	res, err := c.openRequest(ctx, http.MethodPost, path, "audio/wav", turnPCMMedia, input)
+	// Even a truncated response may have already changed the schedule.
+	if execute {
+		c.refreshAlarms()
+	}
 	if err != nil {
 		return err
 	}
@@ -75,6 +79,10 @@ func (c *client) receiveSpeech(ctx context.Context, input []byte, execute bool, 
 	case turnPCMMedia:
 		if res.Header.Get("X-YaGPT-Device-Operation") != "" || engine == "gpt" {
 			return errVoiceFrames
+		}
+		// A later tool call can follow the first audio frame.
+		if execute {
+			defer c.refreshAlarms()
 		}
 		return readVoiceFrames(ctx, res.Body, emit)
 	case "audio/wav":

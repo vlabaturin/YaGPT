@@ -186,7 +186,7 @@ func (d *deviceGateway) wakeCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Header.Set("Content-Type", "audio/wav")
-	if mode != "" && cfg.Engine == "local_tflite" {
+	if mode != "" {
 		req.Header.Set("X-YaGPT-Wake-Mode", mode)
 	}
 	resp, e := wakeHTTP.Do(req)
@@ -262,6 +262,16 @@ func (d *deviceGateway) wakeCheck(w http.ResponseWriter, r *http.Request) {
 		}
 		result["score"], result["threshold"], result["class"] = *out.Score, cutoff, class
 		logDebugf("wake-check: engine=local_tflite class=%d score=%.4f threshold=%.4f", class, *out.Score, cutoff)
+	}
+	// In ring mode a confirmed, explicitly addressed stop is a command,
+	// not permission to start a turn. Never take a target from a TFLite score.
+	if mode == "ring" && cfg.Engine != "local_tflite" {
+		switch text {
+		case "стоп таймер", "gemini стоп таймер", "gpt стоп таймер":
+			result["target"], kind, text = "timer", "stop", "стоп"
+		case "стоп будильник", "gemini стоп будильник", "gpt стоп будильник":
+			result["target"], kind, text = "alarm", "stop", "стоп"
+		}
 	}
 	// Old helpers may not implement ring mode. An alarm must never start a voice turn.
 	if mode == "ring" && kind != "stop" && kind != "snooze" {

@@ -14,12 +14,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
 )
 
-const version = "0.23.0"
+const version = "0.24.0"
 
 // dataDir holds private runtime state; override for standalone/release runs.
 var dataDir = envOr("YAGPT_DATA_DIR", "/state")
@@ -63,6 +64,8 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 type core struct {
+	adminOnce            sync.Once
+	admin                http.Handler
 	persona              *personaStore
 	calendar             *calendarStore
 	providerSettingsPath string
@@ -70,6 +73,9 @@ type core struct {
 	noteStore            *noteStore
 	reminders            *reminderStore
 	events               eventStore
+	usage                usageMeter
+	scenarios            scenarioStore
+	stereo               *stereoPairStore
 	weatherCache         *weatherService
 	soundcloud           *soundCloudService
 	youtube              *youtubeService
@@ -167,13 +173,20 @@ func (s *core) work(w http.ResponseWriter, r *http.Request, fn func(context.Cont
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
-	fn(ctx)
+	fn(s.usage.bind(ctx))
 }
 func connected() bool {
 	r, e := readRecord(dataDir + "/oauth")
 	return e == nil && r.AccessToken != "" && hasScope(r.Scope, "chatgpt.tokens.use.direct") && (r.Expires.After(time.Now()) || r.RefreshToken != "")
 }
+
+// Route registration initializes per-Core service caches. All listeners must
+// share one handler, including when constructed concurrently.
 func (s *core) handler() http.Handler {
+	s.adminOnce.Do(func() { s.admin = s.buildHandler() })
+	return s.admin
+}
+func (s *core) buildHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, 200, map[string]any{"status": "ok", "version": version})
@@ -184,6 +197,12 @@ func (s *core) handler() http.Handler {
 	mux.Handle("GET /swagger/", gzipStatic(http.StripPrefix("/swagger/", http.FileServer(http.Dir(filepath.Join(s.assets, "swagger"))))))
 	mux.Handle("GET /ui/", gzipStatic(http.StripPrefix("/ui/", http.FileServer(http.Dir(filepath.Join(s.assets, "ui"))))))
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/ui/", 302) })
+	mux.HandleFunc("GET /v1/diagnostics", s.protected(func(w http.ResponseWriter, r *http.Request) {
+		respond(w, 200, s.diagnostics())
+	}))
+	mux.HandleFunc("GET /v1/usage", s.protected(func(w http.ResponseWriter, r *http.Request) {
+		respond(w, 200, s.usage.snapshot())
+	}))
 	mux.HandleFunc("GET /v1/status", s.protected(func(w http.ResponseWriter, r *http.Request) {
 		respond(w, 200, map[string]any{"status": "ready", "version": version, "busy": len(s.busy) > 0, "voice": voiceModeName(s.voice), "max_concurrent": 1, "voice_available": s.voiceReady(r.Context()), "client_connected": s.device.online(), "tts": ttsStatus(r.Context())})
 	}))
@@ -328,6 +347,8 @@ func (s *core) handler() http.Handler {
 	s.registerCommands(mux)
 	s.registerDeviceSettings(mux)
 	s.registerComponents(mux)
+	s.registerStereoPairs(mux)
+	s.registerPlugins(mux)
 	s.registerRadio(mux)
 	n := s.noteStore
 	if n == nil {
@@ -357,6 +378,7 @@ func (s *core) handler() http.Handler {
 	if q == nil {
 		q = newDeviceJobQueue(filepath.Join(dataDir, "device-jobs.json"))
 	}
+	s.jobQueue = q
 	s.registerJobs(mux, q)
 	if s.registry != nil {
 		s.registry.registerAdmin(mux)

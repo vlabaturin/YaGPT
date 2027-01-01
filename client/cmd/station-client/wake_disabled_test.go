@@ -21,6 +21,7 @@ func TestWakeDisabledConfig(t *testing.T) {
 		{"legacy-local", `,"local_wake_model":"/missing/model.tflite"`, "model_error"},
 		{"legacy-server", "", ""},
 		{"invalid-boolean", `,"disable_wake":"yes"`, "invalid"},
+		{"invalid-followup", `,"follow_up_seconds":21`, "invalid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := fmt.Sprintf(`{"server":"https://fixture.invalid","id":"mini","token":"%s","certificate":"test","state_dir":%q%s}`, strings.Repeat("a", 64), dir, tc.extra)
@@ -36,6 +37,9 @@ func TestWakeDisabledConfig(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.name == "legacy-server" && conf.FollowUpSeconds != 8 {
+				t.Fatalf("default follow-up window=%d", conf.FollowUpSeconds)
 			}
 			c := &client{cfg: conf}
 			// Never enter a live capture loop, even if a future regression

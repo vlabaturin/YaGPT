@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -50,11 +51,13 @@ type soundCloudSearchResult struct {
 }
 
 type soundCloudService struct {
-	keyPath   string
-	client    *http.Client
-	base      string
-	allowHost func(string) bool
-	gate      chan struct{}
+	keyPath    string
+	client     *http.Client
+	base       string
+	allowHost  func(string) bool
+	gate       chan struct{}
+	searchMu   sync.RWMutex
+	lastSearch map[string][]soundCloudItem
 }
 
 func soundCloudIDOK(s string) bool { return soundCloudTrackID.MatchString(s) }
@@ -65,12 +68,44 @@ func newSoundCloudService(keyPath string) *soundCloudService {
 	tr.MaxIdleConnsPerHost = 1
 	tr.IdleConnTimeout = 30 * time.Second
 	return &soundCloudService{
-		keyPath:   keyPath,
-		client:    &http.Client{Transport: tr, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		base:      envOr("YAGPT_SOUNDCLOUD_API", soundCloudAPI),
-		allowHost: soundCloudHostOK,
-		gate:      make(chan struct{}, 1),
+		keyPath:    keyPath,
+		client:     &http.Client{Transport: tr, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		base:       envOr("YAGPT_SOUNDCLOUD_API", soundCloudAPI),
+		allowHost:  soundCloudHostOK,
+		gate:       make(chan struct{}, 1),
+		lastSearch: make(map[string][]soundCloudItem),
 	}
+}
+
+func (m *soundCloudService) rememberSearch(device string, items []soundCloudItem) {
+	if device == "" {
+		device = "primary"
+	}
+	copyItems := append([]soundCloudItem(nil), items...)
+	m.searchMu.Lock()
+	if m.lastSearch == nil {
+		m.lastSearch = make(map[string][]soundCloudItem)
+	}
+	m.lastSearch[device] = copyItems
+	m.searchMu.Unlock()
+}
+
+func (m *soundCloudService) adjacent(device, current string, delta int) (soundCloudItem, bool) {
+	m.searchMu.RLock()
+	items := append([]soundCloudItem(nil), m.lastSearch[device]...)
+	m.searchMu.RUnlock()
+	idx := -1
+	for i := range items {
+		if items[i].ID == current {
+			idx = i
+			break
+		}
+	}
+	idx += delta
+	if idx < 0 || idx >= len(items) {
+		return soundCloudItem{}, false
+	}
+	return items[idx], true
 }
 
 func soundCloudHostOK(host string) bool {
@@ -359,6 +394,7 @@ func (s *core) registerSoundCloudWith(mux *http.ServeMux, svc *soundCloudService
 			fail(w, status, code, "SoundCloud search unavailable; check credentials and service status")
 			return
 		}
+		svc.rememberSearch(strings.TrimSpace(r.Header.Get("X-Device-ID")), result.Items)
 		respond(w, 200, result)
 	}))
 	mux.HandleFunc("GET /v1/soundcloud/stream/{id}", s.protected(func(w http.ResponseWriter, r *http.Request) {

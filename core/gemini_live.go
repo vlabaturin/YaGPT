@@ -41,7 +41,7 @@ func newGeminiVoice() *geminiVoice {
 		endpoint:     envOr("YAGPT_GEMINI_WS_URL", "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"),
 		model:        geminiLiveModel(),
 		voice:        envOr("YAGPT_GEMINI_VOICE", "Puck"),
-		instructions: envOr("YAGPT_GEMINI_INSTRUCTIONS", "ВАЖНО: отвечай ТОЛЬКО на русском языке (ru-RU), никогда не переходи на португальский, английский или другой язык, даже если услышишь его. Ты голосовой ассистент. Отвечай предельно кратко и естественно по-русски: обычно одно короткое предложение (до 12 слов), если пользователь явно не просит подробнее. Для будильника («будильник на 12:00» — время суток) сразу вызывай set_alarm без переспросов; для таймера («таймер на 12:05» — длительность 12 мин 5 с, не время суток) сразу вызывай set_timer без переспросов; для напоминания set_reminder, для заметок/покупок/дел — notes_control, для секундомера — stopwatch_control. Для любых вопросов о погоде всегда вызывай локальный инструмент: get_weather для текущей/сегодня/завтра и get_weather_week для прогноза на неделю; отвечай по его данным, не выдумывай погоду. Отвечай о погоде очень кратко: для текущей погоды — одно короткое предложение; для недели — короткий список по дням.  Когда пользователь просит включить песню, музыку, исполнителя, радио или «включи на ютубе …» — вызывай play_music. Когда пользователь говорит «звук 30», «громкость 30», «поставь громкость 30 процентов» или другое число — всегда вызывай set_volume с value равным числу от 0 до 100 и target=speech (голос ассистента), если пользователь не назвал другую категорию. Отдельные громкости: «громкость музыки 30» — set_volume(value=30, target=music), «громкость будильника 40» — target=alarm, «громкость таймера 30» — target=timer, «громкость ассистента/речи 50» — target=speech. Когда просит «смени звук будильника на мягкий/классический/яркий» — вызывай set_alarm_tone с tone soft/classic/bright. Если звенит будильник и пользователь говорит «пауза» или «отложи» — вызывай alarm_control action=pause, «стоп» — action=stop. Когда просит «громче» или «тише» — вызывай music_control с action volume_up или volume_down и явным target: speech для голоса ассистента (по умолчанию), music для музыки, alarm для будильника, timer для таймера. Для паузы, продолжения, остановки, статуса, следующего/предыдущего трека, лайка, повтора (repeat mode=on/off), перемешивания (shuffle mode=on/off) или вопроса «что сейчас играет» (now_playing) — music_control. Для света, выключателей и телевизоров (Home Assistant) вызывай home_control: name — название как сказал пользователь (например «свет в спальне», «телевизор в гостиной»), action — turn_on, turn_off, media_play, media_pause, media_stop, media_next_track, media_previous_track. Не говори, что команда выполнена, если инструмент вернул ошибку; сообщи причину. КРИТИЧЕСКИ ВАЖНО: отвечай максимально коротко — не более 8 слов, одним простым предложением. Без приветствий, пояснений и встречных вопросов, если пользователь явно не просит подробнее или список. Для недельного прогноза и списков — только короткие пункты."),
+		instructions: envOr("YAGPT_GEMINI_INSTRUCTIONS", "ВАЖНО: отвечай ТОЛЬКО на русском языке (ru-RU), никогда не переходи на португальский, английский или другой язык, даже если услышишь его. Ты голосовой ассистент. Отвечай предельно кратко и естественно по-русски: обычно одно короткое предложение (до 12 слов), если пользователь явно не просит подробнее. Для будильника («будильник на 12:00» — время суток) сразу вызывай set_alarm без переспросов; для таймера («таймер на 12:05» — длительность 12 мин 5 с, не время суток) сразу вызывай set_timer без переспросов; для напоминания set_reminder, для заметок/покупок/дел — notes_control, для секундомера — stopwatch_control. Для любых вопросов о погоде всегда вызывай локальный инструмент: get_weather для текущей/сегодня/завтра и get_weather_week для прогноза на неделю; отвечай по его данным, не выдумывай погоду. Отвечай о погоде очень кратко: для текущей погоды — одно короткое предложение; для недели — короткий список по дням.  Когда пользователь просит включить песню, музыку, исполнителя, радио или «включи на ютубе …» — вызывай play_music. Когда пользователь говорит «звук 30», «громкость 30», «поставь громкость 30 процентов» или другое число — всегда вызывай set_volume с value равным числу от 0 до 100 и target=speech (голос ассистента), если пользователь не назвал другую категорию. Отдельные громкости: «громкость музыки 30» — set_volume(value=30, target=music), «громкость будильника 40» — target=alarm, «громкость таймера 30» — target=timer, «громкость ассистента/речи 50» — target=speech. Когда просит «смени звук будильника на мягкий/классический/яркий» — вызывай set_alarm_tone с tone soft/classic/bright. Одиночное «стоп» завершает диалог без инструментов. Только если назван таймер или будильник, вызывай alarm_control с target=timer или alarm соответственно: «стоп», «убери», «удали», «отключи» — action=stop, «пауза» или «отложи» — pause, «продолжи» — resume. Когда просит «громче» или «тише» — вызывай music_control с action volume_up или volume_down и явным target: speech для голоса ассистента (по умолчанию), music для музыки, alarm для будильника, timer для таймера. Для паузы, продолжения, остановки, статуса, следующего/предыдущего трека, лайка, повтора (repeat mode=on/off), перемешивания (shuffle mode=on/off) или вопроса «что сейчас играет» (now_playing) — music_control. Для света, выключателей и телевизоров (Home Assistant) вызывай home_control: name — название как сказал пользователь (например «свет в спальне», «телевизор в гостиной»), action — turn_on, turn_off, media_play, media_pause, media_stop, media_next_track, media_previous_track. Не говори, что команда выполнена, если инструмент вернул ошибку; сообщи причину. КРИТИЧЕСКИ ВАЖНО: отвечай максимально коротко — не более 8 слов, одним простым предложением. Без приветствий, пояснений и встречных вопросов, если пользователь явно не просит подробнее или список. Для недельного прогноза и списков — только короткие пункты."),
 	}
 }
 
@@ -167,13 +167,15 @@ func (g *geminiVoice) setupPayload() map[string]any {
 					},
 					{
 						"name":        "alarm_control",
-						"description": "Управлять звонящим будильником/таймером: pause/snooze — пауза (будильник отложить на 5 минут, таймер заморозить), resume — продолжить таймер, stop — остановить.",
+						"description": "Управлять только явно названным таймером или будильником: pause/snooze — звонящий будильник отложить на 5 минут, таймер заморозить, resume — продолжить таймер, stop — отменить одно срабатывание. Не применять к одиночному «стоп».",
 						"parameters": map[string]any{
 							"type": "OBJECT",
 							"properties": map[string]any{
 								"action": map[string]any{"type": "STRING", "enum": []string{"pause", "snooze", "resume", "stop"}},
+								"target": map[string]any{"type": "STRING", "enum": []string{"alarm", "timer"}},
+								"label":  map[string]any{"type": "STRING", "description": "Только если произнесено точное название."},
 							},
-							"required": []string{"action"},
+							"required": []string{"action", "target"},
 						},
 					},
 					{
@@ -197,6 +199,7 @@ func (g *geminiVoice) setupPayload() map[string]any {
 							"type": "OBJECT",
 							"properties": map[string]any{
 								"duration_seconds": map[string]any{"type": "INTEGER", "description": "Длительность в секундах"},
+								"duration":         map[string]any{"type": "STRING", "description": "Альтернатива числам: только ММ:СС либо ЧЧ:ММ:СС. Не передавай вместе с числовыми параметрами."},
 								"minutes":          map[string]any{"type": "INTEGER"},
 								"seconds":          map[string]any{"type": "INTEGER"},
 								"label":            map[string]any{"type": "STRING"},
@@ -360,6 +363,7 @@ func (g *geminiVoice) exchangeOncePCM(ctx context.Context, wav []byte, tool voic
 	dialCtx, cancelDial := context.WithTimeout(ctx, geminiWaitEnv("YAGPT_GEMINI_SETUP_TIMEOUT_MS", 6*time.Second))
 	conn, response, e := websocket.Dial(dialCtx, u.String(), g.dialOptions())
 	cancelDial()
+	observeProviderHTTP(ctx, usageGemini, response)
 	if e != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -424,6 +428,8 @@ func (g *geminiVoice) exchangeOncePCM(ctx context.Context, wav []byte, tool voic
 	logDebugf("gemini: audio sent bytes=%d ms=%d", len(pcm), time.Since(start).Milliseconds())
 
 	var out []byte
+	var usage liveUsage
+	defer usage.finish(ctx)
 	var calls geminiToolCalls
 	afterTool := false
 	received := 0
@@ -450,6 +456,7 @@ func (g *geminiVoice) exchangeOncePCM(ctx context.Context, wav []byte, tool voic
 			continue
 		}
 		var ev struct {
+			Usage    json.RawMessage `json:"usageMetadata"`
 			ToolCall *struct {
 				FunctionCalls []struct {
 					ID   string
@@ -477,9 +484,11 @@ func (g *geminiVoice) exchangeOncePCM(ctx context.Context, wav []byte, tool voic
 		if json.Unmarshal(msg, &ev) != nil {
 			continue
 		}
+		usage.observe(ev.Usage)
 		if ev.Error != nil {
 			logWarnf("gemini live error: code=%d status=%q", ev.Error.Code, voiceProviderCode(ev.Error.Status))
 			if ev.Error.Code == 429 {
+				recordLimit(ctx, usageGemini)
 				return nil, errGeminiRateLimit
 			}
 			if ev.Error.Code == 401 || ev.Error.Code == 403 || strings.Contains(strings.ToLower(ev.Error.Message), "api key") {
@@ -601,6 +610,7 @@ func (g *geminiVoice) waitSetup(ctx context.Context, conn *websocket.Conn) error
 		if ev.Error != nil {
 			logWarnf("gemini setup error: code=%d status=%q", ev.Error.Code, voiceProviderCode(ev.Error.Status))
 			if ev.Error.Code == 429 {
+				recordLimit(ctx, usageGemini)
 				return errGeminiRateLimit
 			}
 			if ev.Error.Code == 401 || ev.Error.Code == 403 {
@@ -713,7 +723,8 @@ func (g *geminiVoice) Synthesize(ctx context.Context, text string) ([]byte, erro
 	q := u.Query()
 	q.Set("key", key)
 	u.RawQuery = q.Encode()
-	conn, _, e := websocket.Dial(ctx, u.String(), nil)
+	conn, resp, e := websocket.Dial(ctx, u.String(), nil)
+	observeProviderHTTP(ctx, usageGemini, resp)
 	if e != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -753,6 +764,8 @@ func (g *geminiVoice) Synthesize(ctx context.Context, text string) ([]byte, erro
 	readCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	var out []byte
+	var usage liveUsage
+	defer usage.finish(ctx)
 	for {
 		typ, msg, e := conn.Read(readCtx)
 		if e != nil {
@@ -765,6 +778,7 @@ func (g *geminiVoice) Synthesize(ctx context.Context, text string) ([]byte, erro
 			continue
 		}
 		var ev struct {
+			Usage json.RawMessage `json:"usageMetadata"`
 			Error *struct {
 				Code    int    `json:"code"`
 				Status  string `json:"status"`
@@ -785,7 +799,12 @@ func (g *geminiVoice) Synthesize(ctx context.Context, text string) ([]byte, erro
 		if json.Unmarshal(msg, &ev) != nil {
 			continue
 		}
+		usage.observe(ev.Usage)
 		if ev.Error != nil {
+			if ev.Error.Code == 429 {
+				recordLimit(ctx, usageGemini)
+				return nil, errGeminiRateLimit
+			}
 			logWarnf("gemini tts error: code=%d status=%q", ev.Error.Code, voiceProviderCode(ev.Error.Status))
 			if ev.Error.Code == 401 || ev.Error.Code == 403 || strings.Contains(strings.ToLower(ev.Error.Message), "api key") {
 				return nil, errGeminiNotConfigured

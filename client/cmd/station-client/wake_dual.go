@@ -35,6 +35,11 @@ func quasarRunning() bool {
 	return false
 }
 
+func currentRing(dir string) string {
+	b, _ := os.ReadFile(filepath.Join(dir, "alarm-active"))
+	return strings.TrimSpace(string(b))
+}
+
 func alarmActive(stateDir string) bool {
 	_, e := os.Stat(filepath.Join(stateDir, "alarm-active"))
 	return e == nil

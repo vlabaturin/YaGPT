@@ -17,6 +17,8 @@ func DefaultPlayerFormats() []AudioFormat {
 	return []AudioFormat{
 		{Codec: "pcm", Channels: 2, SampleRate: 48000, BitDepth: 16},
 		{Codec: "pcm", Channels: 2, SampleRate: 44100, BitDepth: 16},
+		{Codec: "flac", Channels: 2, SampleRate: 48000, BitDepth: 16},
+		{Codec: "flac", Channels: 2, SampleRate: 44100, BitDepth: 16},
 	}
 }
 
@@ -44,6 +46,7 @@ type Client struct {
 	mu       sync.Mutex
 	format   AudioFormat
 	hasFmt   bool
+	flac     *FLACDecoder
 	active   bool
 	volume   int
 	muted    bool
@@ -140,7 +143,21 @@ func (c *Client) Run(ctx context.Context) error {
 			format, ok := c.format, c.hasFmt
 			c.mu.Unlock()
 			if ok && c.cfg.OnAudio != nil {
-				c.cfg.OnAudio(chunk, format)
+				if format.Codec == "flac" {
+					if c.flac == nil {
+						c.flac = NewFLACDecoder()
+					}
+					pcm, e := c.flac.Push(chunk.Data)
+					if e != nil {
+						return e
+					}
+					if len(pcm) > 0 {
+						chunk.Data = pcm
+						c.cfg.OnAudio(chunk, AudioFormat{Codec: "pcm", Channels: format.Channels, SampleRate: format.SampleRate, BitDepth: 16})
+					}
+				} else {
+					c.cfg.OnAudio(chunk, format)
+				}
 			}
 			continue
 		}
@@ -182,6 +199,9 @@ func (c *Client) Run(ctx context.Context) error {
 			if err := c.validateFormat(f); err != nil {
 				return err
 			}
+			if f.Codec == "flac" {
+				c.flac = NewFLACDecoder()
+			}
 			c.mu.Lock()
 			c.format, c.hasFmt = f, true
 			c.mu.Unlock()
@@ -214,7 +234,10 @@ func (c *Client) Run(ctx context.Context) error {
 }
 
 func (c *Client) validateFormat(f AudioFormat) error {
-	if f.Codec != "pcm" || f.BitDepth != 16 || (f.Channels != 1 && f.Channels != 2) || (f.SampleRate != 44100 && f.SampleRate != 48000) {
+	if f.Codec == "opus" {
+		return errors.New("sendspin: opus is not supported by the pure-Go CGO_ENABLED=0 player")
+	}
+	if (f.Codec != "pcm" && f.Codec != "flac") || f.BitDepth != 16 || (f.Channels != 1 && f.Channels != 2) || (f.SampleRate != 44100 && f.SampleRate != 48000) {
 		return fmt.Errorf("sendspin: unsupported stream format %+v", f)
 	}
 	for _, s := range c.cfg.Formats {

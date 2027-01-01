@@ -160,6 +160,7 @@ func (v *realtimeVoice) Exchange(ctx context.Context, wav []byte) ([]byte, error
 	conn, response, e := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + key}},
 	})
+	observeProviderHTTP(ctx, usageRealtime, response)
 	if e != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -211,9 +212,10 @@ func (v *realtimeVoice) Exchange(ctx context.Context, wav []byte) ([]byte, error
 			continue
 		}
 		var ev struct {
-			Type  string `json:"type"`
-			Delta string `json:"delta"`
-			Error *struct {
+			Response json.RawMessage `json:"response"`
+			Type     string          `json:"type"`
+			Delta    string          `json:"delta"`
+			Error    *struct {
 				Type    string `json:"type"`
 				Code    string `json:"code"`
 				Message string `json:"message"`
@@ -233,6 +235,7 @@ func (v *realtimeVoice) Exchange(ctx context.Context, wav []byte) ([]byte, error
 			}
 			out = append(out, chunk...)
 		case "response.done":
+			recordRealtimeUsage(ctx, ev.Response)
 			if len(out) == 0 {
 				logWarnf("realtime: response without audio")
 				return nil, errRealtimeNoAudio
@@ -242,6 +245,9 @@ func (v *realtimeVoice) Exchange(ctx context.Context, wav []byte) ([]byte, error
 			return encodePCMWAV(reply, bridgeRate), nil
 		case "error":
 			if ev.Error != nil {
+				if ev.Error.Code == "rate_limit_exceeded" || ev.Error.Code == "insufficient_quota" {
+					recordLimit(ctx, usageRealtime)
+				}
 				logWarnf("realtime api error: code=%q type=%q", voiceProviderCode(ev.Error.Code), voiceProviderCode(ev.Error.Type))
 				if ev.Error.Code == "invalid_api_key" {
 					return nil, errRealtimeNotConfigured
@@ -329,9 +335,10 @@ func (v *realtimeVoice) Synthesize(ctx context.Context, text string) ([]byte, er
 	q := u.Query()
 	q.Set("model", v.model)
 	u.RawQuery = q.Encode()
-	conn, _, e := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
+	conn, response, e := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + key}},
 	})
+	observeProviderHTTP(ctx, usageRealtime, response)
 	if e != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -385,9 +392,10 @@ func (v *realtimeVoice) Synthesize(ctx context.Context, text string) ([]byte, er
 			continue
 		}
 		var ev struct {
-			Type  string `json:"type"`
-			Delta string `json:"delta"`
-			Error *struct {
+			Response json.RawMessage `json:"response"`
+			Type     string          `json:"type"`
+			Delta    string          `json:"delta"`
+			Error    *struct {
 				Type    string `json:"type"`
 				Code    string `json:"code"`
 				Message string `json:"message"`
@@ -407,6 +415,7 @@ func (v *realtimeVoice) Synthesize(ctx context.Context, text string) ([]byte, er
 			}
 			out = append(out, chunk...)
 		case "response.done":
+			recordRealtimeUsage(ctx, ev.Response)
 			if len(out) == 0 {
 				return nil, errRealtimeNoAudio
 			}
@@ -414,6 +423,9 @@ func (v *realtimeVoice) Synthesize(ctx context.Context, text string) ([]byte, er
 			return encodePCMWAV(reply, bridgeRate), nil
 		case "error":
 			if ev.Error != nil {
+				if ev.Error.Code == "rate_limit_exceeded" || ev.Error.Code == "insufficient_quota" {
+					recordLimit(ctx, usageRealtime)
+				}
 				logWarnf("realtime tts error: code=%q type=%q", voiceProviderCode(ev.Error.Code), voiceProviderCode(ev.Error.Type))
 				if ev.Error.Code == "invalid_api_key" {
 					return nil, errRealtimeNotConfigured

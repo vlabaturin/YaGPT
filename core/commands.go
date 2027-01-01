@@ -24,10 +24,39 @@ var musicCommand = regexp.MustCompile(`^(?:включи|найди|постав�
 func normalizeCommand(s string) string {
 	return strings.Trim(strings.ToLower(strings.Join(strings.Fields(s), " ")), " .!?")
 }
+
+// A timer is a duration, never a wall-clock alarm. Only the leading
+// component can exceed 59. Parse whole components without float rounding.
+func timerClockSeconds(s string) (int, bool) {
+	parts := strings.Split(s, ":")
+	if len(parts) != 2 && len(parts) != 3 {
+		return 0, false
+	}
+	total := 0
+	for i, p := range parts {
+		if len(p) == 0 || len(p) > 6 || i > 0 && len(p) != 2 || strings.Trim(p, "0123456789") != "" {
+			return 0, false
+		}
+		n, _ := strconv.Atoi(p)
+		if i > 0 && n >= 60 {
+			return 0, false
+		}
+		total = total*60 + n
+		if total > timerLimitSeconds {
+			return 0, false
+		}
+	}
+	return total, total > 0
+}
+
 func timerDuration(s string) (time.Duration, bool) {
 	m := timerRequest.FindStringSubmatch(s)
 	if m == nil {
 		return 0, false
+	}
+	if strings.Contains(m[1], ":") {
+		seconds, ok := timerClockSeconds(m[1])
+		return time.Duration(seconds) * time.Second, ok
 	}
 	return spokenDuration(m[1])
 }
@@ -54,12 +83,14 @@ func parseAlarmClock(s string, now time.Time, loc *time.Location) (time.Time, bo
 	return due, true
 }
 func (s *core) registerCommands(m *http.ServeMux) {
+	s.registerScenarios(m)
 	m.HandleFunc("POST /v1/commands", s.protected(func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
-			Occurrence *voiceOccurrence `json:"occurrence,omitempty"`
-			Text       string           `json:"text"`
-			Timezone   string           `json:"timezone,omitempty"`
-			Execute    bool             `json:"execute,omitempty"`
+			Occurrence       *voiceOccurrence `json:"occurrence,omitempty"`
+			ScenarioRevision string           `json:"scenario_revision,omitempty"`
+			Text             string           `json:"text"`
+			Timezone         string           `json:"timezone,omitempty"`
+			Execute          bool             `json:"execute,omitempty"`
 		}
 		if !decode(w, r, &q) {
 			return
@@ -83,6 +114,14 @@ func (s *core) registerCommands(m *http.ServeMux) {
 			return
 		}
 		now := s.alarms.now()
+		if phrase, isScenario := jarvisPhrase(v); isScenario {
+			s.runScenario(w, r, m, now, phrase, q.ScenarioRevision, q.Execute)
+			return
+		}
+		if q.ScenarioRevision != "" {
+			fail(w, 400, "invalid_scenario", "Expected a Jarvis phrase")
+			return
+		}
 		if out, p, ok := s.voiceSkill(v, now, loc, q.Execute, q.Occurrence); ok {
 			if p != nil {
 				p.write(w)

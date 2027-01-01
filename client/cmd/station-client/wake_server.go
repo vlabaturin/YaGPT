@@ -25,6 +25,7 @@ const (
 )
 
 type wakeMatch struct {
+	Target      string `json:"target,omitempty"`
 	Text        string `json:"text"`
 	Kind        string `json:"kind"`
 	HasQuestion *bool  `json:"has_question"`
@@ -42,6 +43,9 @@ func (c *client) wakeCheck(ctx context.Context, wav []byte, ringing bool) (wakeM
 	var out wakeMatch
 	if json.Unmarshal(raw, &out) != nil {
 		return wakeMatch{}, errors.New("invalid wake response")
+	}
+	if out.Target != "" && (!ringing || out.Kind != "stop" || out.Target != "alarm" && out.Target != "timer") {
+		return wakeMatch{}, errors.New("invalid wake target")
 	}
 	switch out.Kind {
 	case "", "gemini", "gpt", "cancel", "stop", "snooze", "resume":
@@ -76,13 +80,20 @@ func wakeLetters(s string) string {
 }
 
 func wakeFollowSpeechOK(ctx context.Context, c *client, wav []byte) bool {
+	_, ok := checkedFollowSpeech(ctx, c, wav)
+	return ok
+}
+func checkedFollowSpeech(ctx context.Context, c *client, wav []byte) (string, bool) {
 	cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	text, e := c.speechCheck(cctx, wav)
 	if e != nil {
 		logWarnf("wake follow-up check unavailable")
-		return ctx.Err() == nil
+		return "", ctx.Err() == nil
 	}
+	return text, followSpeechOK(text)
+}
+func followSpeechOK(text string) bool {
 	n := wakeLetters(text)
 	if len([]rune(n)) < 2 {
 		logDebugf("wake follow-up ignored: empty transcript")
@@ -172,15 +183,21 @@ type wakeRequest struct {
 }
 
 type wakeInput struct {
-	local   *spotter.Detector
-	ringing bool
-	allowed func() bool
+	ringKind   string
+	followKind string
+	local      *spotter.Detector
+	ringing    bool
+	allowed    func() bool
 	// Recheck hardware synchronously at handoff, even between guard ticks.
 	confirm     func() bool
 	stopCapture context.CancelFunc
 }
 
 func (c *client) runWakeServerWorker(parent context.Context, local *spotter.Detector) error {
+	return c.runWakeServerWorkerMode(parent, local, "")
+}
+
+func (c *client) runWakeServerWorkerMode(parent context.Context, local *spotter.Detector, followKind string) error {
 	// Guard also runs during ASR and the turn, when no microphone frames arrive.
 	ctx, cancel, err := muteGuard(parent, func() bool { return micEnabled() && !quasarRunning() })
 	if err != nil {
@@ -188,6 +205,11 @@ func (c *client) runWakeServerWorker(parent context.Context, local *spotter.Dete
 	}
 	defer cancel()
 	ringing := alarmActive(c.cfg.StateDir)
+	var ringMarker, ringKind string
+	if ringing {
+		ringMarker = currentRing(c.cfg.StateDir)
+		ringKind, _, _ = strings.Cut(ringMarker, " ")
+	}
 	recCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	rec := wakeRecorder(recCtx)
@@ -199,16 +221,19 @@ func (c *client) runWakeServerWorker(parent context.Context, local *spotter.Dete
 		return errors.New("wake capture unavailable")
 	}
 	if local == nil {
-		c.wake.listener("server")
+		c.wake.transition(voiceServer)
 	} else {
-		c.wake.listener("local_go")
+		c.wake.transition(voiceLocal)
 	}
+	defer c.wake.idle()
 	input := wakeInput{
-		local: local, ringing: ringing, stopCapture: stop,
+		local: local, ringing: ringing, ringKind: ringKind, followKind: followKind, stopCapture: stop,
 		allowed: func() bool {
 			return alarmActive(c.cfg.StateDir) == ringing && (ringing || audioIdle())
 		},
-		confirm: func() bool { return micEnabled() && !quasarRunning() },
+		confirm: func() bool {
+			return micEnabled() && !quasarRunning() && (!ringing || currentRing(c.cfg.StateDir) == ringMarker)
+		},
 	}
 	req, err := c.readWake(ctx, raw, input)
 	// Do not hold ALSA open while waiting for the response or playing it.
@@ -224,19 +249,43 @@ func (c *client) runWakeServerWorker(parent context.Context, local *spotter.Dete
 	if ctx.Err() != nil || wakeBlockReason(c.cfg.StateDir) != "" || alarmActive(c.cfg.StateDir) {
 		return nil
 	}
-	c.wake.listener("processing")
+	c.wake.transition(voiceProcess)
 	if local != nil {
 		if !conditionQuestion(req.wav) {
 			c.wake.event("filtered")
 			return nil
 		}
 	}
-	if req.follow && !wakeFollowSpeechOK(ctx, c, req.wav) {
-		c.wake.event("filtered")
-		return nil
+	if req.follow {
+		text, ok := checkedFollowSpeech(ctx, c, req.wav)
+		if !ok {
+			c.wake.event("filtered")
+			return nil
+		}
+		// Reuse the transcript of an explicitly activated question only.
+		// Never send an identified Jarvis command to a conversational provider.
+		if phrase, jarvis := localJarvisText(text); jarvis {
+			if ctx.Err() == nil && wakeBlockReason(c.cfg.StateDir) == "" && !alarmActive(c.cfg.StateDir) {
+				c.dispatchJarvis(ctx, phrase)
+			}
+			return nil
+		}
 	}
 	if ctx.Err() == nil && wakeBlockReason(c.cfg.StateDir) == "" && !alarmActive(c.cfg.StateDir) {
-		c.wake.event(wakeTurn(ctx, c, req, local))
+		result := wakeTurn(ctx, c, req, local)
+		if result == "interrupted" {
+			c.wake.transition(voiceCancel)
+		}
+		c.wake.event(result)
+		if result == "played" && followKind == "" && c.cfg.FollowUpSeconds > 0 {
+			window := time.Duration(c.cfg.FollowUpSeconds) * time.Second
+			if window > 20*time.Second {
+				window = 20 * time.Second
+			}
+			followCtx, followCancel := context.WithTimeout(parent, window)
+			defer followCancel()
+			_ = c.runWakeServerWorkerMode(followCtx, local, req.kind)
+		}
 	}
 	return nil
 }
@@ -270,10 +319,25 @@ func (c *client) readWake(ctx context.Context, raw io.Reader, src wakeInput) (wa
 	afterName := 0
 	ringCandidate := 0
 	quietLeft := 0
+	if src.followKind != "" {
+		questionKind, separate = src.followKind, true
+		// A zero deadline is year 0, so the first frame would close the
+		// question before any speech is stored. The caller already bounds
+		// the context; this is only the capture cap inside that window.
+		deadline = time.Now().Add(6 * time.Second)
+		c.wake.transition(voiceListen)
+		listen = startWakePhase(ctx, "LISTENING")
+	}
 	canDispatch := func() bool {
 		return ctx.Err() == nil && src.allowed() && (src.confirm == nil || src.confirm())
 	}
 	question := func() wakeRequest {
+		// A separate "stop" must stay local even without the optional ASR.
+		if separate && src.local != nil && seg.shortCommand() && confirmedStop(src.local, seg.pcm) {
+			c.wake.transition(voiceCancel)
+			c.wake.event("interrupted")
+			return empty
+		}
 		if separate && seg.voiced < 12 {
 			c.wake.event("no_question")
 			return empty
@@ -298,6 +362,9 @@ func (c *client) readWake(ctx context.Context, raw io.Reader, src wakeInput) (wa
 			return question(), nil
 		}
 		if err != nil {
+			if questionKind != "" && seg.voiced > 0 {
+				return question(), nil
+			}
 			return empty, errors.New("wake capture stopped")
 		}
 		speech := frame.speech
@@ -347,6 +414,7 @@ func (c *client) readWake(ctx context.Context, raw io.Reader, src wakeInput) (wa
 				hit := src.local.Result()
 				if !src.ringing && seg.inNameWindow() && (hit.Kind == "gemini" || hit.Kind == "gpt") {
 					heard = hit.Kind
+					c.wake.transition(voiceListen)
 					listen = startWakePhase(ctx, "LISTENING")
 				}
 				if src.ringing && (hit.Kind == "stop" || hit.Kind == "snooze") {
@@ -360,9 +428,10 @@ func (c *client) readWake(ctx context.Context, raw io.Reader, src wakeInput) (wa
 				}
 			}
 		}
-		if !done {
+		if !done || (src.local != nil && !src.ringing && seg.quietTail()) {
 			continue
 		}
+		c.wake.transition(voiceVerify)
 		ms := len(seg.pcm) / 16
 		var match wakeMatch
 		if src.local != nil {
@@ -395,7 +464,13 @@ func (c *client) readWake(ctx context.Context, raw io.Reader, src wakeInput) (wa
 		if !canDispatch() {
 			return empty, nil
 		}
+		if target := match.namedTarget(); target != "" && !src.ringing && seg.quiet >= wakeSilence {
+			return empty, c.queueNamedStop(target)
+		}
 		kind := match.Kind
+		if match.Target != "" && match.Target != src.ringKind {
+			kind = ""
+		}
 		// An unverified keyword (local Go or server classifier) is not
 		// a multi-word Vosk command. During a ring VAD also hears the
 		// speaker: never require a quiet gap for stop or snooze there.
@@ -420,6 +495,7 @@ func (c *client) readWake(ctx context.Context, raw io.Reader, src wakeInput) (wa
 			}
 			listen.stop()
 			listen = nil
+			c.wake.idle()
 			heard, afterName = "", 0
 			seg.reset()
 			continue
@@ -437,7 +513,7 @@ func (c *client) readWake(ctx context.Context, raw io.Reader, src wakeInput) (wa
 		if heard == "" {
 			listen = startWakePhase(ctx, "LISTENING")
 		}
-		c.wake.listener("listening")
+		c.wake.transition(voiceListen)
 		// If the recognizer confirmed the beginning of a longer, continuous
 		// request, keep its prefix and drain the buffered tail just once.
 		// Only a standalone name starts a fresh six-second question window.

@@ -22,6 +22,8 @@ const pendingCap = 32
 
 type jobRequest struct {
 	Operation    string `json:"operation"`
+	Component    string `json:"component,omitempty"`
+	PairID       string `json:"pair_id,omitempty"`
 	Value        *int   `json:"value,omitempty"`
 	Text         string `json:"text,omitempty"`
 	MediaID      string `json:"media_id,omitempty"`
@@ -37,6 +39,8 @@ type stationJob struct {
 	ID                 string    `json:"id"`
 	DeviceID           string    `json:"device_id"`
 	Operation          string    `json:"operation"`
+	Component          string    `json:"component,omitempty"`
+	PairID             string    `json:"pair_id,omitempty"`
 	Value              *int      `json:"value,omitempty"`
 	Text               string    `json:"text,omitempty"`
 	MediaID            string    `json:"media_id,omitempty"`
@@ -89,6 +93,9 @@ func (r jobRequest) valid() bool {
 	if r.VolumeTarget != "" && r.VolumeTarget != "music" && r.VolumeTarget != "alarm" && r.VolumeTarget != "speech" && r.VolumeTarget != "timer" {
 		return false
 	}
+	if r.Component != "" && r.Operation != "component_start" && r.Operation != "component_stop" || r.PairID != "" && r.Operation != "component_start" && r.Operation != "component_stop" {
+		return false
+	}
 	switch r.Operation {
 	case "volume_set":
 		return r.Value != nil && *r.Value >= 0 && *r.Value <= 100
@@ -112,8 +119,51 @@ func (r jobRequest) valid() bool {
 		return r.Value == nil
 	case "alarm_stop", "alarm_snooze", "alarm_resume":
 		return r.Value == nil
+	case "component_start", "component_stop":
+		return r.Value == nil && r.Text == "" && (r.Component == "airplay" || r.Component == "esphome" || r.Component == "sendspin")
 	}
 	return false
+}
+
+// enqueueExplicit is used by trusted server-side controls. It deliberately
+// accepts only an already validated station job and never runs a process.
+func (q *deviceJobQueue) enqueueExplicit(deviceID string, p jobRequest, ttl time.Duration) (stationJob, error) {
+	if !deviceIDPattern.MatchString(deviceID) || !p.valid() || ttl <= 0 {
+		return stationJob{}, errors.New("invalid explicit job")
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.load() != nil {
+		return stationJob{}, errors.New("job storage unavailable")
+	}
+	now := q.now().UTC()
+	pending, inactive := 0, -1
+	for i, row := range q.rows {
+		if jobView(row, now).Status == "queued" {
+			pending++
+		} else if inactive < 0 {
+			inactive = i
+		}
+	}
+	if pending >= pendingCap {
+		return stationJob{}, errors.New("job queue full")
+	}
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return stationJob{}, errors.New("cannot allocate job id")
+	}
+	j := stationJob{ID: hex.EncodeToString(raw[:]), DeviceID: deviceID, Operation: p.Operation, Component: p.Component, PairID: p.PairID, Value: p.Value, Text: p.Text, MediaID: p.MediaID, RadioID: p.RadioID, SoundCloudID: p.SoundCloudID, YouTubeID: p.YouTubeID, VolumeTarget: p.VolumeTarget, Tone: p.Tone, Created: now, Expires: now.Add(ttl), Status: "queued"}
+	rows := append([]stationJob(nil), q.rows...)
+	if len(rows) >= jobCap {
+		if inactive < 0 {
+			return stationJob{}, errors.New("job queue full")
+		}
+		rows = append(rows[:inactive], rows[inactive+1:]...)
+	}
+	if err := q.save(append(rows, j)); err != nil {
+		return stationJob{}, err
+	}
+	return j, nil
 }
 
 // All operations hold mu. A failed write never replaces the visible queue.

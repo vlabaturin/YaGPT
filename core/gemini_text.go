@@ -180,6 +180,7 @@ func geminiAsk(ctx context.Context, model string, messages []message) (string, e
 		return "", errors.New("gemini request failed")
 	}
 	defer res.Body.Close()
+	observeProviderHTTP(ctx, usageGemini, res)
 	if res.StatusCode != 200 {
 		return "", errors.New("gemini provider request failed")
 	}
@@ -188,6 +189,7 @@ func geminiAsk(ctx context.Context, model string, messages []message) (string, e
 		return "", errors.New("invalid gemini response")
 	}
 	var resp struct {
+		Usage      json.RawMessage `json:"usageMetadata"`
 		Candidates []struct {
 			Content struct {
 				Parts []struct {
@@ -200,6 +202,7 @@ func geminiAsk(ctx context.Context, model string, messages []message) (string, e
 	if json.Unmarshal(raw, &resp) != nil || len(resp.Candidates) == 0 {
 		return "", errors.New("empty gemini response")
 	}
+	recordTokens(ctx, usageGemini, tokenCount(usageGemini, resp.Usage))
 	var text strings.Builder
 	for _, p := range resp.Candidates[0].Content.Parts {
 		text.WriteString(p.Text)

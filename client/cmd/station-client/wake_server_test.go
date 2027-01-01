@@ -169,6 +169,16 @@ func TestWakeFollowupBackgroundAndStop(t *testing.T) {
 	}
 }
 
+func TestFollowupCaptureDoesNotRequireWakeName(t *testing.T) {
+	c := client{cfg: config{StateDir: t.TempDir()}}
+	req, err := c.readWake(context.Background(), wakePDMFixture(-35, 40, -30), wakeInput{
+		followKind: "gemini", allowed: func() bool { return true }, stopCapture: func() {},
+	})
+	if err != nil || req.kind != "gemini" || !req.follow || !validWAV(req.wav, true) {
+		t.Fatalf("follow-up capture failed: kind=%q follow=%v err=%v", req.kind, req.follow, err)
+	}
+}
+
 func TestWakeTimerCommandSelectsEligibleTimer(t *testing.T) {
 	dir := t.TempDir()
 	for _, verb := range []string{"snooze", "stop", "resume", "cancel"} {

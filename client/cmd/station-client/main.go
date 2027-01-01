@@ -35,30 +35,33 @@ const micPath = "/sys/class/gpio/gpio414/value"
 const playbackPath = "/proc/asound/card0/pcm0p/sub0/status"
 
 type config struct {
-	Server         string `json:"server"`
-	ID             string `json:"id"`
-	Token          string `json:"token"`
-	Certificate    string `json:"certificate"`
-	StateDir       string `json:"state_dir"`
-	AlarmTone      string `json:"alarm_tone,omitempty"`
-	LogLevel       string `json:"log_level,omitempty"`
-	DisableWake    bool   `json:"disable_wake,omitempty"`
-	LocalBargeIn   bool   `json:"local_barge_in,omitempty"`
-	LocalWakeModel string `json:"local_wake_model,omitempty"`
+	Server          string `json:"server"`
+	ID              string `json:"id"`
+	Token           string `json:"token"`
+	Certificate     string `json:"certificate"`
+	StateDir        string `json:"state_dir"`
+	AlarmTone       string `json:"alarm_tone,omitempty"`
+	LogLevel        string `json:"log_level,omitempty"`
+	DisableWake     bool   `json:"disable_wake,omitempty"`
+	LocalBargeIn    bool   `json:"local_barge_in,omitempty"`
+	LocalWakeModel  string `json:"local_wake_model,omitempty"`
+	FollowUpSeconds int    `json:"follow_up_seconds,omitempty"`
 }
 type client struct {
-	focus      audioFocus
-	wake       wakeMonitor
-	preconnect atomic.Bool
-	jobsReady  atomic.Bool
-	metrics    stationMetricCache
-	alarmTone  atomic.Pointer[string]
-	lighting   atomic.Pointer[lightingStatus]
-	cfg        config
-	http       *http.Client
-	base       string
+	alarmRefresh chan struct{}
+	focus        audioFocus
+	wake         wakeMonitor
+	preconnect   atomic.Bool
+	jobsReady    atomic.Bool
+	metrics      stationMetricCache
+	alarmTone    atomic.Pointer[string]
+	lighting     atomic.Pointer[lightingStatus]
+	cfg          config
+	http         *http.Client
+	base         string
 }
 type heartbeat struct {
+	WakeCounters     bool      `json:"wake_counters,omitempty"`
 	VoiceTiming      bool      `json:"voice_timing,omitempty"`
 	GeminiPreconnect bool      `json:"gemini_preconnect,omitempty"`
 	ID               string    `json:"id"`
@@ -108,6 +111,12 @@ func loadConfig(path string) (config, error) {
 	if c.LocalWakeModel != "" && (!filepath.IsAbs(c.LocalWakeModel) || strings.ContainsAny(c.LocalWakeModel, "\r\n\x00")) {
 		return c, errors.New("local_wake_model must be an absolute path")
 	}
+	if c.FollowUpSeconds == 0 {
+		c.FollowUpSeconds = 8
+	}
+	if c.FollowUpSeconds < 0 || c.FollowUpSeconds > 20 {
+		return c, errors.New("follow_up_seconds must be between 0 and 20")
+	}
 	if c.LogLevel != "" {
 		if _, ok := parseLogLevel(c.LogLevel); !ok {
 			return c, errors.New("invalid log_level")
@@ -130,7 +139,7 @@ func newClient(c config) (*client, error) {
 		return nil, errors.New("invalid pinned certificate")
 	}
 	tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}, MaxIdleConns: 2, MaxIdleConnsPerHost: 1, IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 95 * time.Second}
-	cl := &client{cfg: c, http: &http.Client{Transport: tr, Timeout: 105 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, base: strings.TrimRight(c.Server, "/") + "/device/v1"}
+	cl := &client{alarmRefresh: make(chan struct{}, 1), cfg: c, http: &http.Client{Transport: tr, Timeout: 105 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, base: strings.TrimRight(c.Server, "/") + "/device/v1"}
 	cl.loadAlarmTone()
 	return cl, nil
 }
@@ -645,7 +654,7 @@ func main() {
 	}
 	args := f.Args()
 	if len(args) == 0 {
-		fmt.Println("yagpt-station", clientVersion, "status | text | talk | tts | serve | wake-test -model MODEL FILE... | spotify-profile [--stage]")
+		fmt.Println("yagpt-station", clientVersion, "status | text | talk | tts | serve | wake-test -model MODEL FILE... | spotify-profile [--stage] | airplay-run [--check]")
 		return
 	}
 	if args[0] == "wake-test" {
@@ -681,6 +690,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	switch args[0] {
+	case "airplay-run":
+		e = c.runAirPlay(ctx, args[1:])
 	case "spotify-profile":
 		e = c.readSpotifyProfile(ctx, args[1:])
 	case "lighting-profile":

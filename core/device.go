@@ -137,6 +137,43 @@ func (d *deviceGateway) handler(s *core, admin http.Handler) http.Handler {
 			d.lastSeen.Store(time.Now().UnixNano())
 			return
 		}
+		if r.Method == "GET" && path == "/device/v1/airplay-profile" {
+			var staged struct {
+				Settings struct {
+					AirPlay airplayComponent `json:"airplay"`
+				} `json:"settings"`
+			}
+			if turnLocal(r.Context(), s, admin, "GET", "/v1/components", nil, &staged) != 200 {
+				fail(w, 503, "airplay_read", "AirPlay profile unavailable")
+				return
+			}
+			// Expose only this profile, never secrets or other components.
+			respond(w, 200, map[string]any{"device_id": cfg.ID, "settings": staged.Settings.AirPlay})
+			return
+		}
+		if r.Method == "GET" && strings.HasPrefix(path, "/device/v1/component-profile/") {
+			name := strings.TrimPrefix(path, "/device/v1/component-profile/")
+			if name != "airplay" && name != "esphome" && name != "sendspin" {
+				fail(w, 404, "component_not_found", "Unknown station component")
+				return
+			}
+			var staged struct {
+				Settings componentsSettings `json:"settings"`
+			}
+			if turnLocal(r.Context(), s, admin, "GET", "/v1/components", nil, &staged) != 200 {
+				fail(w, 503, "component_read", "Component profile unavailable")
+				return
+			}
+			switch name {
+			case "airplay":
+				respond(w, 200, map[string]any{"settings": staged.Settings.AirPlay})
+			case "esphome":
+				respond(w, 200, map[string]any{"settings": staged.Settings.ESPHome})
+			case "sendspin":
+				respond(w, 200, map[string]any{"settings": staged.Settings.Sendspin})
+			}
+			return
+		}
 		if r.Method == "GET" && path == "/device/v1/spotify-profile" {
 			respond(w, 200, stationSpotifyView(cfg))
 			return
@@ -186,7 +223,7 @@ func (d *deviceGateway) handler(s *core, admin http.Handler) http.Handler {
 				return
 			}
 			d.lastSeen.Store(time.Now().UnixNano())
-			respond(w, 200, map[string]any{"status": "ready", "id": cfg.ID, "version": version, "provider": cfg.Provider, "timezone": cfg.Timezone, "alarm_tone": normalizedStationAlarmTone(cfg.AlarmTone), "log_level": configuredStationLogLevel(), "wake_diagnostics": true, "voice_timing": true, "gemini_preconnect": preconnectEnabled(), "server_time": time.Now().UTC().Format(time.RFC3339Nano)})
+			respond(w, 200, map[string]any{"status": "ready", "id": cfg.ID, "version": version, "provider": cfg.Provider, "timezone": cfg.Timezone, "alarm_tone": normalizedStationAlarmTone(cfg.AlarmTone), "log_level": configuredStationLogLevel(), "wake_diagnostics": true, "wake_counters": true, "voice_timing": true, "gemini_preconnect": preconnectEnabled(), "server_time": time.Now().UTC().Format(time.RFC3339Nano)})
 			return
 		}
 		var target string
@@ -306,7 +343,7 @@ func (d *deviceGateway) handler(s *core, admin http.Handler) http.Handler {
 		}
 		d.lastSeen.Store(time.Now().UnixNano())
 		// Fresh request context and URL; do not trust forwarded headers or user query.
-		clone := r.Clone(r.Context())
+		clone := r.Clone(context.WithValue(r.Context(), stationCommandKey{}, true))
 		clone.URL = &url.URL{Path: target, RawQuery: query.Encode()}
 		clone.RequestURI = clone.URL.RequestURI()
 		clone.Body = body

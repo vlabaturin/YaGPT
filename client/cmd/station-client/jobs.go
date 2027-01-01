@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -21,6 +22,8 @@ type stationJob struct {
 	ID           string    `json:"id"`
 	DeviceID     string    `json:"device_id"`
 	Operation    string    `json:"operation"`
+	Component    string    `json:"component,omitempty"`
+	PairID       string    `json:"pair_id,omitempty"`
 	Value        *int      `json:"value"`
 	Text         string    `json:"text"`
 	Created      time.Time `json:"created_at"`
@@ -53,10 +56,12 @@ type jobRunner struct {
 	p           *ownedPlayer
 	receipts    map[string]jobReceipt
 	execute     func(context.Context, stationJob) (string, error)
+	componentMu sync.Mutex
+	components  map[string]*os.Process
 }
 
 func newJobRunner(ctx context.Context, c *client) (*jobRunner, error) {
-	r := &jobRunner{c: c, parent: ctx, path: filepath.Join(c.cfg.StateDir, "job-receipts.json"), p: newOwnedPlayer(c.cfg.StateDir), receipts: map[string]jobReceipt{}}
+	r := &jobRunner{c: c, parent: ctx, path: filepath.Join(c.cfg.StateDir, "job-receipts.json"), p: newOwnedPlayer(c.cfg.StateDir), receipts: map[string]jobReceipt{}, components: map[string]*os.Process{}}
 	r.trigger = func(ctx context.Context, action string) error {
 		return exec.CommandContext(ctx, "/data/opt/etc/yagpt-client/wake-experimental/yagpt-wake-router", "--trigger", action).Run()
 	}
@@ -135,6 +140,9 @@ func (r *jobRunner) perform(ctx context.Context, j stationJob) (string, error) {
 		r.c.updateAlarmTone(j.Tone)
 		return "Звук будильника изменён.", nil
 	case "alarm_stop", "alarm_snooze", "alarm_resume":
+		if j.Operation == "alarm_stop" && !alarmActive(r.c.cfg.StateDir) {
+			return "", errors.New("no active ring")
+		}
 		cmd := "stop"
 		if j.Operation == "alarm_snooze" {
 			cmd = "snooze"
@@ -318,6 +326,8 @@ func (r *jobRunner) perform(ctx context.Context, j stationJob) (string, error) {
 		return "Воспроизведение начато.", nil
 	case "playback_pause", "playback_stop", "playback_resume":
 		return r.p.control(r.parent, j.Operation)
+	case "component_start", "component_stop":
+		return r.component(ctx, j)
 	default:
 		return "", errors.New("unsupported job")
 	}
@@ -601,6 +611,7 @@ func runJobs(ctx context.Context, c *client) error {
 		return e
 	}
 	defer r.p.control(ctx, "playback_stop")
+	defer r.stopComponents()
 	shutdown, e := ownedControlListener(ctx, c.cfg.StateDir, r.p)
 	if e != nil {
 		return e

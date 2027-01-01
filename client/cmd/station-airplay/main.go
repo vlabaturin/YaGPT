@@ -26,7 +26,7 @@ func main() {
 	log.SetFlags(log.Ldate | log.Ltime | log.LUTC)
 	var cfg airplay.Config
 	delay := 160 * time.Millisecond
-	volume := -20.0
+	volume := 0.0
 	flag.StringVar(&cfg.Name, "name", "YaGPT AirPlay", "Name shown in AirPlay")
 	flag.StringVar(&cfg.Interface, "interface", "", "Network interface (automatic by default)")
 	flag.StringVar(&cfg.ListenAddress, "listen", ":7000", "IPv4 RTSP address and port")
@@ -75,7 +75,7 @@ func run(ctx context.Context, cfg airplay.Config, check bool) error {
 		return err
 	}
 	st := receiver.Status()
-	log.Printf("airplay ready: name=%q address=%s", st.Name, st.Address)
+	log.Printf("airplay ready: name=%q address=%s initial_volume_db=%.1f", st.Name, st.Address, *cfg.InitialVolumeDB)
 	go logPlayback(ctx, receiver)
 	err = receiver.Wait(context.Background())
 	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -97,7 +97,7 @@ func logPlayback(ctx context.Context, receiver *airplay.Receiver) {
 		case <-ticker.C:
 		}
 		st := receiver.Status()
-		if st.State != previous.State || st.Connected != previous.Connected || st.Playing != previous.Playing {
+		if st.State != previous.State || st.Connected != previous.Connected || st.Playing != previous.Playing || st.VolumeDB != previous.VolumeDB {
 			log.Printf("airplay state=%s connected=%t playing=%t volume_db=%.1f", st.State, st.Connected, st.Playing, st.VolumeDB)
 			previous = st
 		}

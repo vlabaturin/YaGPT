@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 type airplayComponent struct {
@@ -63,7 +64,7 @@ type componentsSettings struct {
 
 func defaultComponents() componentsSettings {
 	return componentsSettings{
-		AirPlay:  airplayComponent{Name: "YaGPT AirPlay", ListenAddress: ":7000", Device: "default", OutputDelayMS: 160, InitialVolumeDB: -20},
+		AirPlay:  airplayComponent{Name: "YaGPT AirPlay", ListenAddress: ":7000", Device: "default", OutputDelayMS: 160, InitialVolumeDB: 0},
 		ESPHome:  esphomeComponent{Name: "yagpt-station", Port: 6053, Model: "Yandex Station Mini 2 (YA00020)"},
 		Sendspin: sendspinComponent{Path: "/sendspin", Name: "YaGPT Station", Output: "-"},
 		Wake:     wakeComponent{Engine: "server_vosk", WakeWord: "гемини", Threshold: 0.5},
@@ -80,12 +81,6 @@ func (c *componentsSettings) withDefaults() {
 	}
 	if c.AirPlay.Device == "" {
 		c.AirPlay.Device = d.AirPlay.Device
-	}
-	if c.AirPlay.OutputDelayMS == 0 {
-		c.AirPlay.OutputDelayMS = d.AirPlay.OutputDelayMS
-	}
-	if c.AirPlay.InitialVolumeDB == 0 {
-		c.AirPlay.InitialVolumeDB = d.AirPlay.InitialVolumeDB
 	}
 	if c.ESPHome.Name == "" {
 		c.ESPHome.Name = d.ESPHome.Name
@@ -261,7 +256,13 @@ func (s *core) registerComponents(mux *http.ServeMux) {
 		respond(w, 200, map[string]any{"settings": cfg, "secrets": sec.status()})
 	}))
 	mux.HandleFunc("PUT /v1/components", s.protected(func(w http.ResponseWriter, r *http.Request) {
-		var in componentsSettings
+		old, oldErr := store.load()
+		if oldErr != nil {
+			fail(w, 500, "components_storage", "Cannot read component settings")
+			return
+		}
+		// Decode over defaults: zero dB and zero delay are explicit, valid values.
+		in := defaultComponents()
 		if !decode(w, r, &in) {
 			return
 		}
@@ -269,6 +270,30 @@ func (s *core) registerComponents(mux *http.ServeMux) {
 		if err := store.save(in); err != nil {
 			fail(w, 400, "invalid_components", err.Error())
 			return
+		}
+		if s.device != nil && s.jobQueue != nil {
+			jobs := []struct {
+				name      string
+				old, next bool
+				changed   bool
+			}{
+				{"airplay", old.AirPlay.Enabled, in.AirPlay.Enabled, old.AirPlay != in.AirPlay},
+				{"esphome", old.ESPHome.Enabled, in.ESPHome.Enabled, old.ESPHome != in.ESPHome},
+				{"sendspin", old.Sendspin.Enabled, in.Sendspin.Enabled, old.Sendspin != in.Sendspin},
+			}
+			for _, component := range jobs {
+				if !component.changed || !component.next && !component.old {
+					continue
+				}
+				op := "component_stop"
+				if component.next {
+					op = "component_start"
+				}
+				if _, e := s.jobQueue.enqueueExplicit(s.device.snapshot().ID, jobRequest{Operation: op, Component: component.name}, 120*time.Second); e != nil {
+					fail(w, 503, "component_job", "Component settings saved, but the station job could not be queued")
+					return
+				}
+			}
 		}
 		respond(w, 200, map[string]any{"settings": in, "secrets": sec.status()})
 	}))

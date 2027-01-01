@@ -73,6 +73,7 @@ func (s *geminiResampler) finish() error {
 
 func (d *deviceGateway) firstAudio(start time.Time) {
 	elapsed := uint64(time.Since(start).Milliseconds())
+	d.history.firstAudio(elapsed)
 	d.turnFirstMS.Store(elapsed)
 	d.turnStreamed.Add(1)
 	logDebugf("turn: first audio ms=%d", elapsed)

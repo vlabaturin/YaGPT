@@ -170,6 +170,29 @@ def _command(text: str) -> str:
     return ""
 
 
+def _addressed_stop(whisper: str, vtext: str, pattern) -> str:
+    """Return only a fixed control, never a user-provided transcript."""
+    # Require a full address at a word boundary. Digits, negations,
+    # qualifiers and a second target must stay out of the fast path.
+    words = re.findall(r"\w+", whisper.lower())
+    for i in range(1, min(len(words), 5)):
+        if not pattern.fullmatch("".join(words[:i])):
+            continue
+        tail = words[i:]
+        if len(tail) == 1 and tail[0] in ("стоп", "отмена", "stop", "cancel"):
+            return "cancel"
+        if len(tail) != 2 or tail[1] not in ("таймер", "будильник"):
+            return ""
+        if tail[0] not in ("стоп", "останови", "отключи", "выключи", "удали", "убери", "отмени"):
+            return ""
+        # Both decoders must confirm the target and the stop verb.
+        other = vtext.lower().split()
+        if len(other) >= 2 and other[-1] == tail[1] and _command(other[-2]) in ("стоп", "cancel"):
+            if len(other) == 2 or pattern.fullmatch("".join(other[:-2])):
+                return "стоп " + tail[1]
+    return ""
+
+
 def verified_phrase(vtext: str, whisper: str) -> str:
     """Return a canonical phrase, not the private transcript of the question."""
     n = _norm(whisper)
@@ -178,6 +201,9 @@ def verified_phrase(vtext: str, whisper: str) -> str:
     for pattern, kind, bare in ((_GEMINI, "gemini", "гемини"), (_GPT, "gpt", "джи пи ти")):
         m = pattern.match(n)
         if m:
+            control = _addressed_stop(whisper, vtext, pattern)
+            if control:
+                return control if control == "cancel" else kind + " " + control
             rest = n[m.end():]
             while (repeat := pattern.match(rest)) is not None:
                 rest = rest[repeat.end():]
@@ -201,7 +227,7 @@ def verified_phrase(vtext: str, whisper: str) -> str:
     return ""
 
 
-def classify(vtext: str, wav: bytes) -> str:
+def classify(vtext: str, wav: bytes, *, ringing=False) -> str:
     # Vosk may miss a single name. Long unrelated speech must not even
     # start the verifier when there was no grammar candidate.
     if not vtext.strip():
@@ -210,6 +236,18 @@ def classify(vtext: str, wav: bytes) -> str:
             return ""
     whisper = _whisper_text(wav)
     text = verified_phrase(vtext, whisper)
+    if ringing and text == "стоп":
+        # A ringing player may accept a bare stop. A named command must
+        # never interrupt the other category, even if the Vosk grammar
+        # hallucinated a noun that Whisper did not hear.
+        nouns = {"будильник": "будильник", "таймер": "таймер",
+                 "alarm": "будильник", "timer": "таймер"}
+        targets = {nouns[w] for w in re.findall(r"\w+", (vtext + " " + whisper).lower()) if w in nouns}
+        if len(targets) > 1:
+            return ""
+        if targets:
+            return "стоп " + targets.pop()
+        return "стоп" if _norm(whisper) in ("стоп", "stop") else ""
     # A bare Vosk stop cancels the dialogue; only a named alarm/timer
     # authorizes alarm removal. The dedicated TFLite ring path is separate.
     if text == "стоп" and not re.search(r"\b(будильник|таймер|alarm|timer)\b", vtext + " " + whisper, re.I):
@@ -217,12 +255,14 @@ def classify(vtext: str, wav: bytes) -> str:
     return text
 
 
-def classify_logged(vtext: str, wav: bytes) -> str:
+def classify_logged(vtext: str, wav: bytes, *, ringing=False) -> str:
     start = time.monotonic()
-    text = classify(vtext, wav)
+    text = classify(vtext, wav, ringing=ringing)
     kind = {"гемини": "gemini", "gemini команда": "gemini", "джи пи ти": "gpt",
             "gpt команда": "gpt", "стоп": "stop", "пауза": "snooze",
             "продолжи": "resume", "cancel": "cancel"}.get(text, "none")
+    if text in ("gemini стоп таймер", "gemini стоп будильник", "gpt стоп таймер", "gpt стоп будильник"):
+        kind = "named_stop"
     print("wake-asr: candidate=%s kind=%s verify_ms=%d" %
           (bool(vtext), kind, (time.monotonic() - start) * 1000), flush=True)
     return text
@@ -285,7 +325,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/transcribe":
                 text = _whisper_text(body)
             else:
-                text = classify_logged(recognize(pcm), body)
+                text = classify_logged(recognize(pcm), body, ringing=self.headers.get("X-YaGPT-Wake-Mode") == "ring")
         except VerifierUnavailable:
             print("wake-asr: verifier unavailable", flush=True)
             self.reply(503, {"error": "verifier_unavailable"})

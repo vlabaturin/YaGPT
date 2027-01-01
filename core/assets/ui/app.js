@@ -34,8 +34,8 @@
  function button(text,fn){const b=node("button",text,"quiet");b.type="button";b.onclick=()=>run(b,fn);return b}
  function link(text,url){const a=node("a",text,"button quiet");const u=new URL(url);if(u.protocol!=="https:"||!["music.youtube.com","www.youtube.com","youtube.com","open.spotify.com","soundcloud.com","www.soundcloud.com","m.soundcloud.com"].includes(u.hostname)||u.username||u.password||u.port)throw Error("Ссылка не ведёт на разрешённый музыкальный сервис.");a.href=u.href;a.target="_blank";a.rel="noopener noreferrer";return a}
  function record(name,note,actions=[]){const row=node("div",null,"record"),left=node("div");left.append(node("b",name),node("small",note));row.append(left);if(actions.length){const right=node("div",null,"tools");right.append(...actions);row.append(right)}return row}
- const pageGroups={overview:["overview","logging"],device:["device","lighting"],voice:["voice","chat","providers"],integrations:["home","music","weather","components"],planner:["organizer","alarms"]};
-const pageTitles={overview:"Обзор",logging:"Логирование",device:"Станция",lighting:"Подсветка",voice:"Голос",chat:"Чат",providers:"Провайдеры",home:"Умный дом",music:"Музыка и Spotify",weather:"Погода и место",components:"Компоненты",organizer:"Органайзер",alarms:"Будильники и таймеры"};
+ const pageGroups={overview:["overview","logging"],device:["device","lighting"],voice:["voice","chat","providers"],integrations:["home","music","weather","components"],planner:["organizer","alarms","scenarios"]};
+const pageTitles={overview:"Обзор",logging:"Логирование",device:"Станция",lighting:"Подсветка",voice:"Голос",chat:"Чат",providers:"Провайдеры",home:"Умный дом",music:"Музыка и Spotify",weather:"Погода и место",components:"Компоненты",organizer:"Органайзер",scenarios:"Сценарии Jarvis",alarms:"Будильники и таймеры"};
 const pageGroup=id=>Object.keys(pageGroups).find(g=>pageGroups[g].includes(id))||"overview";
 function renderPage(){const selected=location.hash.slice(1),id=sections.includes(selected)?selected:"overview";currentPage=id;const group=pageGroup(id);sections.forEach(k=>$(k).hidden=k!==id);document.querySelectorAll("aside nav a").forEach(a=>{if(a.dataset.group===group)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current")});const sub=$("subnav"),ps=pageGroups[group]||[];if(ps.length>1){sub.hidden=false;sub.replaceChildren(...ps.map(p=>{const a=node("a",pageTitles[p]||p);a.href="#"+p;if(p===id)a.setAttribute("aria-current","page");return a}))}else{sub.hidden=true;sub.replaceChildren()}notify("");document.title=$("main").querySelector("#"+id+" h1").textContent+" • YaGPT Core"}
  window.addEventListener("hashchange",renderPage);renderPage();
@@ -58,19 +58,20 @@ function renderPage(){const selected=location.hash.slice(1),id=sections.includes
   server:"Захват для проверки на Core",local_go:"Детектор на станции",disabled:"Отключена в настройках клиента",
   native_owner:"Микрофон занят штатной Алисой",
   mic_unavailable:"Микрофон выключен или недоступен",audio_busy:"Воспроизводится звук",model_error:"Не загружена локальная модель",
-  capture_error:"Ошибка захвата или обработки",listening:"Ожидается вопрос",processing:"Обработка вопроса или ответа",
+  capture_error:"Ошибка захвата или обработки",listening:"Ожидается вопрос",recognizing:"Проверка активации",processing:"Обработка вопроса",
+  speaking:"Воспроизведение ответа",cancelled:"Отмена диалога",interrupted:"Диалог прерван",
   no_question:"После имени нет речи",filtered:"Вопрос отброшен фильтром",recognizer_failed:"Сбой проверки на Core",
   command:"Команда передана планировщику",played:"Ответ воспроизведён",turn_failed:"Ответ не воспроизведён"
  };
  function renderDevice(d){latestMicState=d;
   const tm={...d.telemetry};
   for(const k of ["wake_listener","wake_event"])if(tm[k])tm[k]=wakeLabels[tm[k]]||"Нет данных";
-  const tel={wake_listener:"Активация голосом",wake_event:"Последнее событие за 5 минут",client_version:"Версия клиента",uptime_s:"Время работы, с",rss_kib:"Память клиента, КиБ",mem_available_kib:"Свободная память, КиБ",mic_muted:"Микрофон выключен",capture_running:"Захват запущен",audio_busy:"Аудиовыход занят",jobs_ready:"Очередь готова",dialog_ready:"Диалог готов",explicit_listen_ready:"Явная активация доступна",last_checked:"Время снимка"};$("dev-telemetry").replaceChildren(...Object.entries(tel).map(([k,label])=>{const v=tm[k]??(k==="jobs_ready"?(tm.jobsReady??d.jobs_ready??d.jobsReady):undefined);return record(label,v==null?"Нет данных":v===true?"Да":v===false?"Нет":String(v))}));syncMic();
+  const tel={wake_first_pcm_ms:"До первого звука на плеере, мс",wake_listener:"Активация голосом",wake_event:"Последнее событие за 5 минут",client_version:"Версия клиента",uptime_s:"Время работы, с",rss_kib:"Память клиента, КиБ",mem_available_kib:"Свободная память, КиБ",mic_muted:"Микрофон выключен",capture_running:"Захват запущен",audio_busy:"Аудиовыход занят",jobs_ready:"Очередь готова",dialog_ready:"Диалог готов",explicit_listen_ready:"Явная активация доступна",last_checked:"Время снимка"};$("dev-telemetry").replaceChildren(...Object.entries(tel).map(([k,label])=>{const v=tm[k]??(k==="jobs_ready"?(tm.jobsReady??d.jobs_ready??d.jobsReady):undefined);return record(label,v==null?"Нет данных":v===true?"Да":v===false?"Нет":String(v))}));syncMic();
   $("dev-online").textContent=d.online?"В сети":d.configured?"Не в сети":"Не настроена";
   $("dev-id").textContent=d.id||"—";$("dev-active").textContent=d.provider||deviceSettings?.provider||"—";$("dev-zone").textContent=d.timezone||deviceSettings?.timezone||"—";
   $("dev-seen").textContent=d.last_seen&&Number.isFinite(Date.parse(d.last_seen))?fmtTime(d.last_seen):"Нет данных";
   const cap=d.capabilities,features=[];if(Array.isArray(cap))features.push(...cap);else if(cap){if(cap.protocol)features.push("Протокол: "+cap.protocol);if(cap.turn)features.push("Голосовой диалог");if(cap.input?.format)features.push("Вход: "+[cap.input.format,cap.input.sample_rate?cap.input.sample_rate+" Гц":"",cap.input.max_seconds?"до "+cap.input.max_seconds+" с":""].filter(Boolean).join(" · "));if(cap.output?.format)features.push("Ответ: "+cap.output.format)}$("dev-caps").textContent=features.join("; ")||"Нет данных о протоколе";
-  const duration=d.last_request_ms??d.last_turn_ms;$("dev-timing").textContent=Number.isFinite(duration)&&(duration>0||d.turns_completed>0)?duration+" мс":"Нет данных";
+  const duration=d.last_request_ms??d.last_turn_ms;$("dev-timing").textContent=Number.isFinite(duration)&&(duration>0||d.turns_completed>0)?duration+" мс"+(d.streamed_turns?" · первый фрагмент на Core: "+d.last_first_audio_ms+" мс":""):"Нет данных";
  }
  function deviceModels(){const v=deviceProviders.find(x=>x.id===$("dev-provider").value);$("dev-models").replaceChildren(...(v?.models||[]).map(k=>{const o=node("option");o.value=k;return o}))}
  async function readDevice(){const seq=++deviceSeq;const [d,c,p]=await Promise.all([api("/v1/devices"),api("/v1/device/settings"),api("/v1/providers")]);if(seq!==deviceSeq)return;deviceSettings=c;deviceProviders=p;renderDevice(d);
@@ -99,7 +100,7 @@ function renderPage(){const selected=location.hash.slice(1),id=sections.includes
  const loginTemplate=$("login-template");
  loginTemplate.replaceWith(loginTemplate.content);
  submit("auth-form",async()=>{if(!$("app").hidden)return;token=$("auth-token").value.trim();await openSession()});
- $("logout").onclick=()=>{generation++;token="";writeToken("");for(const a of pending)a.abort();disableRing();if(audioURL)URL.revokeObjectURL(audioURL);location.reload()};
+ $("logout").onclick=()=>{generation++;stopInsights();token="";writeToken("");for(const a of pending)a.abort();disableRing();if(audioURL)URL.revokeObjectURL(audioURL);location.reload()};
  click("refresh-status",status);click("refresh-providers",providers);
  $("chat-provider").onchange=()=>{$("chat-model").value="";$("chat-models").replaceChildren()};
  function renderChatModels(p,d){if($("chat-provider").value!==p)return;$("chat-models").replaceChildren(...d.map(k=>{const o=node("option");o.value=k;return o}));const old=$("chat-model").value.trim();if(d.length&&!d.includes(old))$("chat-model").value=d[0]}
@@ -120,71 +121,9 @@ function renderPage(){const selected=location.hash.slice(1),id=sections.includes
  click("ha-check",async()=>{await api("/v1/ha/check",{method:"POST"});show("ha-result","Соединение с Home Assistant установлено.")});
  async function entities(){const list=await api("/v1/ha/entities");const out=$("ha-devices");out.replaceChildren();for(const v of list){const actions=(v.actions||[]).map(action=>button(action,async()=>{if(!confirm("Отправить команду "+action+" устройству "+(v.name||v.entity_id)+"?"))return;await api("/v1/ha/action",{method:"POST",body:{entity_id:v.entity_id,action}});notify("Команда отправлена.");await entities()}));out.append(record(v.name||v.entity_id,v.entity_id+" · "+v.state,actions))}if(!list.length)out.append(node("p","Нет разрешённых устройств.","hint"))}
  click("ha-list",entities);
-const initialQuotaHint=$("quota-status").textContent;
-let voiceRevision=0;
-function resetVoiceCheck(){
- ++voiceRevision;
- $("quota-status").textContent=initialQuotaHint;
- $("gemini-text-models").replaceChildren();
-}
-function renderGeminiStatus(s){
- $("gemini-live-status").textContent=(s.ready?"Gemini Live настроен":"Gemini Live не настроен")+" · активный движок: "+s.active+" · модель "+s.model+", голос "+s.voice+".";
- for(const [id,value] of [["gemini-live-model",s.model],["gemini-text-model",s.text_model]]){
-  const field=$(id);
-  if(field.value===field.defaultValue)field.value=value||"";
-  field.defaultValue=value||"";
- }
-}
-async function geminiLiveStatus(){
- const rev=voiceRevision,s=await api("/v1/voice/gemini/status");
- if(rev===voiceRevision)renderGeminiStatus(s);
-}
-click("gemini-status",geminiLiveStatus);
-click("gemini-catalog",async()=>{
- const rev=voiceRevision,models=await api("/v1/models?provider=gemini");
- if(rev!==voiceRevision)return;
- $("gemini-text-models").replaceChildren(...models.map(name=>new Option(name,name)));
- notify("Текстовых моделей в каталоге: "+models.length);
-});
-submit("gemini-model-form",async()=>{
- const live=$("gemini-live-model"),text=$("gemini-text-model");
- const body={live_model:live.value.trim(),text_model:text.value.trim()};
- if(!body.live_model&&!body.text_model)throw Error("Укажи название модели.");
- const s=await api("/v1/voice/models",{method:"PUT",body});
- resetVoiceCheck();
- for(const [field,key] of [[live,"live_model"],[text,"text_model"]]){
-  if(field.value.trim()===body[key])field.value=s[key];
-  field.defaultValue=s[key];
- }
- const overridden=(body.live_model&&body.live_model!==s.live_model)||(body.text_model&&body.text_model!==s.text_model);
- $("gemini-live-status").textContent="Действующие модели: "+s.live_model+" / "+s.text_model+".";
- notify(overridden?"Модели сохранены, но приоритет имеют переменные окружения Core.":"Модели сохранены: "+s.live_model+" / "+s.text_model);
-});
-async function refreshQuotas(){
- const rev=voiceRevision,out=$("quota-status");out.textContent="Проверяю подключение без отправки аудио…";
- try{
-  const s=await api("/v1/voice/quota"),g=s.gemini||{},c=s.chatgpt_voice||{};
-  if(rev!==voiceRevision)return;
-  out.textContent="Gemini Live ("+(g.model||"—")+"): "+(g.message||"Нет данных.")+" ChatGPT Voice: "+(c.message||"Нет данных.")+" Проверено: "+fmtTime(s.checked_at);
- }catch(e){if(rev!==voiceRevision)return;out.textContent="Проверка не завершена.";throw e}
-}
-click("quota-check",refreshQuotas);
 async function meteoStatus(){const s=await api("/v1/weather/provider");$("meteo-status").textContent=(s.meteosource_configured?"Meteosource подключён — прогноз идёт через Meteosource.":"Ключ Meteosource не задан — используется Open-Meteo.")+" Ключ хранится на сервере (0600)."}
 submit("meteo-form",async()=>{const k=$("meteo-key").value.trim();if(k.length<10)throw Error("Вставь API-ключ Meteosource");await api("/v1/weather/meteosource/key",{method:"PUT",body:{api_key:k}});$("meteo-key").value="";await meteoStatus();notify("Ключ Meteosource сохранён на сервере.")});
 click("meteo-remove",async()=>{if(!confirm("Удалить ключ Meteosource с сервера?"))return;await api("/v1/weather/meteosource/key",{method:"DELETE"});await meteoStatus();notify("Ключ Meteosource удалён.")});
-submit("gemini-key-form",async()=>{
- const k=$("gemini-key").value.trim();
- if(k.length<10)throw Error("Вставь API-ключ Gemini");
- const s=await api("/v1/voice/gemini/key",{method:"PUT",body:{api_key:k}});
- $("gemini-key").value="";resetVoiceCheck();renderGeminiStatus(s);
- notify("Ключ Gemini сохранён на сервере.");
-});
-click("gemini-remove",async()=>{
- if(!confirm("Удалить ключ Gemini с сервера?"))return;
- const s=await api("/v1/voice/gemini/key",{method:"DELETE"});
- $("gemini-key").value="";resetVoiceCheck();renderGeminiStatus(s);
- notify("Ключ Gemini удалён.");
-});
 function bridgeSummary(b){
   if(b.mode!=="chatgpt_voice_app")return "Проверка GPT отдельно недоступна на этой версии Core.";
   if(!b.enabled)return "Мост GPT выключен. Для включения задайте YAGPT_VOICE_BRIDGE=1.";
@@ -286,44 +225,63 @@ function bridgeSummary(b){
   try{renderStopwatch(await api("/v1/stopwatch",{method:"POST",body:{action:a}}))}
   finally{stopwatchPending=false;syncStopwatchControls()}
  });
-click("comp-wake-probe",async()=>{
- const out=$("comp-wake-status");
- out.textContent="Проверяю доступность…";
- try{
-  const d=await api("/v1/components/wake/status");
-  const mode=d.mode==="vosk"?"Vosk/Whisper":"TFLite ("+d.mode+")";
-  const limits=Object.entries(d.thresholds||{}).map(([k,v])=>k+": "+v).join(", ");
-  out.textContent=[mode+" отвечает",d.model,limits?"Пороги сервиса: "+limits:""].filter(Boolean).join(" · ");
- }catch(e){out.textContent="Не удалось проверить движок.";throw e}
-});
-async function componentsRead(){$("comp-wake-status").textContent="";const d=await api("/v1/components"),s=d.settings;const v=(id,x)=>$(id).value=x??"";const c=(id,x)=>$(id).checked=!!x;$("comp-airplay-enabled").checked=!!s.airplay.enabled;v("comp-airplay-name",s.airplay.name);v("comp-airplay-listen",s.airplay.listen_address);v("comp-airplay-iface",s.airplay.interface);v("comp-airplay-device",s.airplay.device);v("comp-airplay-delay",s.airplay.output_delay_ms);v("comp-airplay-vol",s.airplay.initial_volume_db);$("comp-bt-enabled").checked=!!s.bt_proxy.enabled;v("comp-bt-aliases",s.bt_proxy.aliases);$("comp-esphome-enabled").checked=!!s.esphome.enabled;v("comp-esphome-name",s.esphome.name);v("comp-esphome-mac",s.esphome.mac_address);v("comp-esphome-port",s.esphome.port);v("comp-esphome-model",s.esphome.model);v("comp-esphome-area",s.esphome.suggested_area);$("comp-sendspin-enabled").checked=!!s.sendspin.enabled;v("comp-sendspin-server",s.sendspin.server_addr);v("comp-sendspin-path",s.sendspin.path);v("comp-sendspin-name",s.sendspin.name);v("comp-sendspin-output",s.sendspin.output);v("comp-wake-engine",s.wake.engine);v("comp-wake-word",s.wake.wake_word);v("comp-wake-model",s.wake.model_path);v("comp-wake-threshold",s.wake.threshold);$("esphome-key-status").textContent=d.secrets.esphome_api_key_configured?"Ключ ESPHome сохранён на сервере.":"Ключ ESPHome не задан — ESPHome API работает без шифрования.";$("sendspin-psk-status").textContent=d.secrets.sendspin_psk_configured?"PSK Sendspin сохранён на сервере.":"PSK Sendspin не задан — используется Sentinel PSK."}
-submit("components-form",async()=>{const body={airplay:{enabled:$("comp-airplay-enabled").checked,name:$("comp-airplay-name").value.trim(),interface:$("comp-airplay-iface").value.trim(),listen_address:$("comp-airplay-listen").value.trim(),device:$("comp-airplay-device").value.trim(),output_delay_ms:Number($("comp-airplay-delay").value),initial_volume_db:Number($("comp-airplay-vol").value)},bt_proxy:{enabled:$("comp-bt-enabled").checked,aliases:$("comp-bt-aliases").value.trim()},esphome:{enabled:$("comp-esphome-enabled").checked,name:$("comp-esphome-name").value.trim(),mac_address:$("comp-esphome-mac").value.trim(),port:Number($("comp-esphome-port").value),model:$("comp-esphome-model").value.trim(),suggested_area:$("comp-esphome-area").value.trim()},sendspin:{enabled:$("comp-sendspin-enabled").checked,server_addr:$("comp-sendspin-server").value.trim(),path:$("comp-sendspin-path").value.trim(),name:$("comp-sendspin-name").value.trim(),output:$("comp-sendspin-output").value.trim()},wake:{engine:$("comp-wake-engine").value,wake_word:$("comp-wake-word").value.trim(),model_path:$("comp-wake-model").value.trim(),threshold:Number($("comp-wake-threshold").value)}};await api("/v1/components",{method:"PUT",body});await componentsRead();notify("Настройки компонентов сохранены.")});
-submit("esphome-key-form",async()=>{const k=$("esphome-key").value.trim();if(k.length<20)throw Error("Вставь base64-ключ ESPHome");await api("/v1/components/esphome/key",{method:"PUT",body:{api_key:k}});$("esphome-key").value="";await componentsRead();notify("Ключ ESPHome сохранён.")});
-click("esphome-key-remove",async()=>{if(!confirm("Удалить ключ ESPHome?"))return;await api("/v1/components/esphome/key",{method:"DELETE"});await componentsRead();notify("Ключ ESPHome удалён.")});
-submit("sendspin-psk-form",async()=>{const k=$("sendspin-psk").value.trim();if(k.length<20)throw Error("Вставь base64 PSK Sendspin");await api("/v1/components/sendspin/psk",{method:"PUT",body:{psk:k}});$("sendspin-psk").value="";await componentsRead();notify("PSK Sendspin сохранён.")});
-click("sendspin-psk-remove",async()=>{if(!confirm("Удалить PSK Sendspin?"))return;await api("/v1/components/sendspin/psk",{method:"DELETE"});await componentsRead();notify("PSK Sendspin удалён.")});
- async function loadLogging(){
-  const level=$("log-level"),status=$("logging-status");
-  const station=$("station-log-level"),save=$("save-log-level");
-  level.disabled=station.disabled=save.disabled=true;status.textContent="Загружаю уровень…";
-  try{
-   const d=await api("/v1/logging");
-   level.value=d.level;station.value=d.station_level||"";
-   level.disabled=save.disabled=false;station.disabled=typeof d.station_level!=="string";
-   status.textContent="Core: "+d.level+" · станция: "+(d.station_level||"локально");
-  }catch(e){status.textContent="Не удалось загрузить уровень.";throw e}
+ // Do not load provider-specific forms during login, chat or device monitoring.
+ const pageModules={
+  voice:()=>import("./voice-settings.js"),
+  components:()=>import("./components.js"),
+  scenarios:()=>import("./scenarios.js"),
+  logging:()=>import("./logging.js")
+ };
+ const modules=new Map();
+ async function loadModule(page){
+  if(!modules.has(page)){
+   modules.set(page,pageModules[page]().then(m=>{
+    const refresh=m.setup({$,api,click,submit,notify,fmtTime,button,record,zone});
+    $(page).inert=false;
+    return refresh;
+   }).catch(e=>{modules.delete(page);throw e}));
+  }
+  const refresh=await modules.get(page);
+  if(currentPage===page&&token)await refresh();
  }
- submit("logging-form",async()=>{
-  const level=$("log-level");
-  if(level.disabled)return;
-  const body={level:level.value},station=$("station-log-level");
-  if(!station.disabled)body.station_level=station.value;
-  const d=await api("/v1/logging",{method:"PUT",body});
-  level.value=d.level;station.value=d.station_level||"";
-  $("logging-status").textContent="Сохранено: Core "+d.level+" · станция: "+(d.station_level||"локально");
-  notify("Уровень логирования: "+d.level);
- });
- function hydrateUtilityPage(){clearInterval(stopwatchTick);if(!token)return;const page=currentPage,gen=generation;let tasks=[];if(page==="weather")tasks=[loadLocationPage,meteoStatus];else if(page==="lighting")tasks=[loadLighting];else if(page==="components")tasks=[componentsRead];else if(page==="logging")tasks=[loadLogging];else if(page==="organizer")tasks=[notesRead,remRead];else if(page==="alarms")tasks=[alarms,readStopwatch];else if(page==="voice")tasks=[geminiLiveStatus];for(const load of tasks)load().catch(e=>{if(page===currentPage&&gen===generation&&e.name!=="AbortError")notify(msg(e),true)})}
+ let insightTimer=0,insightRequest=null;
+ function stopInsights(){
+  clearTimeout(insightTimer);
+  insightRequest?.abort();
+  insightRequest=null;
+ }
+ async function refreshInsights(){
+  stopInsights();
+  const page=currentPage;
+  if(!token||document.hidden||$("app").hidden||!["voice","logging"].includes(page))return;
+  const abort=insightRequest=new AbortController(),which=page==="voice"?"usage":"diagnostics";
+  const valid=()=>!abort.signal.aborted&&token&&page===currentPage&&!document.hidden;
+  try{
+   const [ui,data]=await Promise.all([import("./insights.js"),api("/v1/"+which,{signal:abort.signal})]);
+   if(valid())ui.render(which,data,{$,node,record,fmtTime});
+  }catch(e){
+   if(valid())$(which+"-info").textContent="Не удалось обновить статистику. "+msg(e);
+  }finally{
+   if(valid())insightTimer=setTimeout(refreshInsights,30000);
+  }
+ }
+ document.addEventListener("visibilitychange",refreshInsights);
+ window.addEventListener("pagehide",stopInsights);
+ window.addEventListener("pageshow",e=>{if(e.persisted)refreshInsights()});
+ function hydrateUtilityPage(){
+  clearInterval(stopwatchTick);
+  refreshInsights();
+  if(!token)return;
+  const page=currentPage,gen=generation;
+  const tasks={
+   weather:[loadLocationPage,meteoStatus],lighting:[loadLighting],
+   organizer:[notesRead,remRead],alarms:[alarms,readStopwatch]
+  }[page]||[];
+  if(Object.hasOwn(pageModules,page))tasks.push(()=>loadModule(page));
+  for(const load of tasks)load().catch(e=>{
+   if(page===currentPage&&gen===generation&&e.name!=="AbortError")notify(msg(e),true);
+  });
+ }
  window.addEventListener("hashchange",hydrateUtilityPage);window.addEventListener("pagehide",()=>clearInterval(stopwatchTick));document.addEventListener("visibilitychange",()=>{clearInterval(stopwatchTick);if(!document.hidden&&token&&currentPage==="alarms")readStopwatch().catch(e=>notify(msg(e),true))});
 
  function disableRing(){clearTimeout(ringTimer);ringTimer=null;if(ringContext)ringContext.close().catch(()=>{});ringContext=null;notified.clear();$("ring").setAttribute("aria-pressed","false");$("ring").textContent="Включить сигнал на вкладке"}

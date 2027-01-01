@@ -7,6 +7,7 @@ type wakeSegment struct {
 	next, count   int
 	pcm           []int16
 	voiced, quiet int
+	strongPeak    bool
 	splitAt       int // voiced frames before the first substantial internal break
 }
 
@@ -49,7 +50,15 @@ func (s *wakeSegment) wordBreak(next []int16) bool {
 func (s *wakeSegment) reset() {
 	clear(s.pcm)
 	s.pcm = s.pcm[:0]
+	s.strongPeak = false
 	s.voiced, s.quiet, s.count, s.next, s.splitAt = 0, 0, 0, 0, 0
+}
+
+// Weak consonants can look like a pause to the adaptive detector. Keep
+// at most 100 ms of local look-ahead for a quiet opening phrase (peak below
+// roughly -29 dBFS). Never extend a ring command, a follow-up or the PCM cap.
+func (s *wakeSegment) quietTail() bool {
+	return !s.strongPeak && s.voiced >= 10 && s.quiet >= wakeSilence && s.quiet < wakeSilence+10 && len(s.pcm) < wakeMaxUtt
 }
 
 // add returns only the newly appended samples, including the pre-roll once.
@@ -72,6 +81,14 @@ func (s *wakeSegment) add(block []int16, speech, question bool) ([]int16, bool) 
 		s.splitAt = s.voiced
 	}
 	s.pcm = append(s.pcm, block...)
+	if !s.strongPeak {
+		for _, v := range s.pcm[start:] {
+			if v > 1200 || v < -1200 {
+				s.strongPeak = true
+				break
+			}
+		}
+	}
 	if speech {
 		s.voiced++
 		s.quiet = 0

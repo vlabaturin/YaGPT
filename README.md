@@ -213,11 +213,11 @@ More: [client/README.md](client/README.md).
 - AirPlay 2 receiver: embedded station-airplay v0.3.0 (RTSP/mDNS/PTP, AAC-LC, ALAC realtime, ALSA PCM helper), packaged as `yagpt-station-airplay`; refuses to run next to quasar-bridge.
 - bt-proxy: static ARMv7 binary, bus.conf, S55zbtproxy, install/uninstall scripts for exposing MPRIS players to Alice as Bluetooth sources.
 - ESPHome voice satellite (phase 2): plaintext/Noise_NNpsk0 API server, pipeline state machine, microphone PCM streaming and TTS playback via Configurable commands.
-- Sendspin player (phase 3, PCM): identity, Sentinel PSK, WebSocket/Noise KKpsk2 transport, player@v1 state, time sync and PCM audio reception (`cmd/station-sendspin`); FLAC/Opus decoding is next.
+- Sendspin player (phase 3): identity, Sentinel PSK, WebSocket/Noise KKpsk2 transport, player@v1 state, time sync, PCM and FLAC (`cmd/station-sendspin`). Opus is rejected because the static build has no CGO.
 
 ### Updating
 
-**[Core 0.23.0 + client 0.9.0](https://github.com/vlabaturin/YaGPT/releases/tag/v0.23.0).**
+**[Core 0.24.0 + client 0.9.0](https://github.com/vlabaturin/YaGPT/releases/tag/v0.24.0).**
 Update Core and the host-side wake scripts first; the station is a separate install.
 A voice turn needs explicit `execute=true` for tools. Per-announcement volume and
 wake modes require the new client. The TFLite model and thresholds are unchanged;
@@ -491,11 +491,11 @@ Docker-образ на Alpine, два слушателя: администрат
 - Приёмник AirPlay 2: встроенный station-airplay v0.3.0 (RTSP/mDNS/PTP, AAC-LC, realtime ALAC, ALSA PCM-хелпер), упакованный как `yagpt-station-airplay`; отказывается работать рядом с quasar-bridge.
 - bt-proxy: статический ARMv7-бинарник, bus.conf, S55zbtproxy, скрипты установки/удаления — MPRIS-плееры выглядят для Алисы как Bluetooth-источники.
 - ESPHome-спутник (фаза 2): сервер plaintext/Noise_NNpsk0, конвейер спутника, поток PCM микрофона и воспроизведение TTS настраиваемыми командами.
-- Sendspin-плеер (фаза 3, PCM): идентичность, Sentinel PSK, транспорт WebSocket/Noise KKpsk2, состояние player@v1, синхронизация времени и приём PCM (`cmd/station-sendspin`); декодирование FLAC/Opus — дальше.
+- Sendspin-плеер (фаза 3): идентичность, Sentinel PSK, транспорт WebSocket/Noise KKpsk2, состояние player@v1, синхронизация времени, PCM и FLAC (`cmd/station-sendspin`). Opus отклоняется: статическая сборка без CGO.
 
 ### Обновление
 
-**[Core 0.23.0 + клиент 0.9.0](https://github.com/vlabaturin/YaGPT/releases/tag/v0.23.0).**
+**[Core 0.24.0 + клиент 0.9.0](https://github.com/vlabaturin/YaGPT/releases/tag/v0.24.0).**
 Сначала обновите Core и скрипты распознавания на хосте. Колонка обновляется
 отдельно. Для голосовых инструментов теперь нужен явный `execute=true`, для
 разовой громкости и режимов распознавания — новый клиент. Модель и пороги TFLite

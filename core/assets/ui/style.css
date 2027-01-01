@@ -403,3 +403,19 @@ footer span{opacity:.8}
 @media(prefers-reduced-motion:no-preference){
   a,button,.button,input,textarea,select,summary{transition:background .14s,border-color .14s,color .14s,box-shadow .14s,transform .08s}
 }
+
+/* Bounded telemetry. Keep the plot and its text legible in a narrow pane. */
+.insight-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:14px}
+.insight-plot{margin:0;padding:16px;min-width:0;background:var(--panel-2);border:1px solid var(--line);border-radius:var(--radius-sm)}
+.insight-plot b{display:block;font-size:1.55rem;font-variant-numeric:tabular-nums}
+.insight-plot small,.insight-plot figcaption{color:var(--muted)}
+.insight-plot svg{display:block;width:100%;height:64px;color:var(--action);margin:8px 0}
+.insight-plot.warn svg{color:var(--warn)}
+.insight-plot polyline{stroke:currentColor;stroke-width:2;fill:none;stroke-linejoin:round}
+.insight-plot circle{fill:currentColor}
+
+.rule-fields{margin:0;padding:0;min-width:0;border:0;display:grid;gap:14px}
+.rule-fields legend{font-weight:650;font-size:1.15rem;margin-bottom:12px}
+.rule-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:14px}
+#rule-list .record{flex-wrap:wrap;overflow-wrap:anywhere}
+#rule-list .record>div{min-width:0;max-width:100%}

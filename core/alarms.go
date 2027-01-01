@@ -358,7 +358,6 @@ func createdAlarm(w http.ResponseWriter, v alarm, e error) {
 	respond(w, 201, v)
 }
 func (s *core) registerAlarms(m *http.ServeMux) {
-	a := s.alarms
 	list := func(kind string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			q := r.URL.Query().Get("due")
@@ -366,7 +365,7 @@ func (s *core) registerAlarms(m *http.ServeMux) {
 				fail(w, 400, "invalid_filter", "due must be true or false")
 				return
 			}
-			respond(w, 200, a.list(kind, q == "true"))
+			respond(w, 200, s.alarms.list(kind, q == "true"))
 		}
 	}
 	m.HandleFunc("GET /v1/alarms", s.protected(list("")))
@@ -381,7 +380,7 @@ func (s *core) registerAlarms(m *http.ServeMux) {
 		if !decode(w, r, &q) {
 			return
 		}
-		v, e := a.createAlarm(q.Label, q.DueAt, q.Repeat, q.Timezone)
+		v, e := s.alarms.createAlarm(q.Label, q.DueAt, q.Repeat, q.Timezone)
 		createdAlarm(w, v, e)
 	}))
 	m.HandleFunc("POST /v1/timers", s.protected(func(w http.ResponseWriter, r *http.Request) {
@@ -396,7 +395,7 @@ func (s *core) registerAlarms(m *http.ServeMux) {
 			fail(w, 400, "invalid_timer", "duration_seconds must be 1..31536000")
 			return
 		}
-		v, e := a.createTimer(q.Label, time.Second*time.Duration(q.Duration))
+		v, e := s.alarms.createTimer(q.Label, time.Second*time.Duration(q.Duration))
 		createdAlarm(w, v, e)
 	}))
 	m.HandleFunc("POST /v1/alarms/{id}/ack", s.protected(func(w http.ResponseWriter, r *http.Request) {
@@ -409,7 +408,7 @@ func (s *core) registerAlarms(m *http.ServeMux) {
 			}
 			expected = &d
 		}
-		v, p := a.change(r.PathValue("id"), "ack", expected, 0)
+		v, p := s.alarms.change(r.PathValue("id"), "ack", expected, 0)
 		if p != nil {
 			p.write(w)
 			return
@@ -428,7 +427,7 @@ func (s *core) registerAlarms(m *http.ServeMux) {
 			fail(w, 400, "invalid_snooze", "seconds must be 1..86400")
 			return
 		}
-		v, p := a.change(r.PathValue("id"), "snooze", q.DueAt, q.Seconds)
+		v, p := s.alarms.change(r.PathValue("id"), "snooze", q.DueAt, q.Seconds)
 		if p != nil {
 			p.write(w)
 			return
@@ -447,7 +446,7 @@ func (s *core) registerAlarms(m *http.ServeMux) {
 				}
 				expected = &due
 			}
-			v, p := a.change(r.PathValue("id"), action, expected, 0)
+			v, p := s.alarms.change(r.PathValue("id"), action, expected, 0)
 			if p != nil {
 				p.write(w)
 				return
@@ -456,7 +455,7 @@ func (s *core) registerAlarms(m *http.ServeMux) {
 		}))
 	}
 	m.HandleFunc("DELETE /v1/alarms/{id}", s.protected(func(w http.ResponseWriter, r *http.Request) {
-		_, p := a.change(r.PathValue("id"), "delete", nil, 0)
+		_, p := s.alarms.change(r.PathValue("id"), "delete", nil, 0)
 		if p != nil {
 			p.write(w)
 			return

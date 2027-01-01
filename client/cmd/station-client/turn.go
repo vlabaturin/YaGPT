@@ -88,6 +88,9 @@ func (c *client) turnSessionEngine(ctx context.Context, b []byte, execute bool, 
 		return nil, e
 	}
 	audio, h, e := c.requestFull(ctx, "POST", p, "audio/wav", b, maxOutput)
+	if execute {
+		c.refreshAlarms()
+	}
 	if e != nil {
 		return nil, e
 	} // Never auto-replay a turn: a command may already be committed.

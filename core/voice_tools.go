@@ -121,6 +121,13 @@ func voiceDue(dateArg, timeArg string, loc *time.Location, repeat string) (time.
 }
 
 func voiceDuration(args map[string]any) (int, bool) {
+	if raw, exists := args["duration"]; exists {
+		if args["duration_seconds"] != nil || args["minutes"] != nil || args["seconds"] != nil {
+			return 0, false
+		}
+		text, _ := raw.(string)
+		return timerClockSeconds(strings.TrimSpace(text))
+	}
 	if v, ok := numberArg(args["duration_seconds"]); ok && v >= 1 && v <= float64(timerLimitSeconds) && v == float64(int(v)) {
 		return int(v), true
 	}
@@ -336,12 +343,22 @@ func soundCloudByVoice(ctx context.Context, s *core, query string) (kind, id, ti
 	if code != "" || status != 200 || len(res.Items) == 0 {
 		return "", "", ""
 	}
+	s.soundcloud.rememberSearch(s.soundCloudDeviceKey(), res.Items)
 	item := res.Items[0]
 	title = item.Title
 	if item.Artist != "" {
 		title += " — " + item.Artist
 	}
 	return "soundcloud", item.ID, title
+}
+
+func (s *core) soundCloudDeviceKey() string {
+	if s != nil && s.device != nil {
+		if id := s.device.snapshot().ID; id != "" {
+			return id
+		}
+	}
+	return "primary"
 }
 
 func stepMusic(ctx context.Context, s *core, h http.Handler, delta int) (kind, id, title string, err error) {
@@ -364,7 +381,22 @@ func stepMusic(ctx context.Context, s *core, h http.Handler, delta int) (kind, i
 	md := filepath.Join(dataDir, "media")
 	rp := filepath.Join(dataDir, "radio.json")
 	if cur.Kind == "soundcloud" {
-		return "", "", "", errors.New("soundcloud_queue_unavailable")
+		if s.soundcloud == nil {
+			return "", "", "", errors.New("soundcloud_queue_unavailable")
+		}
+		item, ok := s.soundcloud.adjacent(s.soundCloudDeviceKey(), cur.ID, delta)
+		if !ok || !soundCloudIDOK(item.ID) || !s.queueTrackExists(ctx, h, queueTrack{Kind: "soundcloud", ID: item.ID}) {
+			return "", "", "", errors.New("soundcloud_queue_unavailable")
+		}
+		if !playMusicTrack(ctx, s, h, "soundcloud", item.ID) {
+			return "", "", "", errors.New("station_unavailable")
+		}
+		title = item.Title
+		if item.Artist != "" {
+			title += " — " + item.Artist
+		}
+		setCurrentMusic(queueTrack{Kind: "soundcloud", ID: item.ID}, title)
+		return "soundcloud", item.ID, title, nil
 	}
 	if cur.Kind == "youtube" {
 		return "", "", "", errors.New("youtube_queue_unavailable")
@@ -550,23 +582,7 @@ func (s *core) voiceTool(ctx context.Context, h http.Handler, name string, args 
 	}
 	switch name {
 	case "alarm_control":
-		action, _ := args["action"].(string)
-		action = strings.ToLower(strings.TrimSpace(action))
-		op := ""
-		switch action {
-		case "pause", "snooze", "отложить":
-			op = "alarm_snooze"
-		case "stop", "стоп":
-			op = "alarm_stop"
-		case "resume", "продолжи":
-			op = "alarm_resume"
-		default:
-			return map[string]any{"ok": false, "error": "invalid_alarm_action"}, nil
-		}
-		if !queueVoiceJob(ctx, s, h, map[string]any{"operation": op}) {
-			return map[string]any{"ok": false, "error": "station_unavailable"}, nil
-		}
-		return map[string]any{"ok": true, "action": action, "status": "queued"}, nil
+		return s.controlVoiceSchedule(ctx, args), nil
 	case "set_alarm_tone":
 		tone, _ := args["tone"].(string)
 		tone = strings.ToLower(strings.TrimSpace(tone))

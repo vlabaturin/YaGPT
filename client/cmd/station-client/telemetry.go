@@ -16,11 +16,12 @@ import (
 )
 
 type stationTelemetry struct {
-	WakeFirstPCM   *int64 `json:"wake_first_pcm_ms,omitempty"`
-	WakeListener   string `json:"wake_listener,omitempty"`
-	WakeEvent      string `json:"wake_event,omitempty"`
-	LightingState  string `json:"lighting_state,omitempty"`
-	LightingDigest string `json:"lighting_digest,omitempty"`
+	WakeCounts     *wakeCounts `json:"wake_counts,omitempty"`
+	WakeFirstPCM   *int64      `json:"wake_first_pcm_ms,omitempty"`
+	WakeListener   string      `json:"wake_listener,omitempty"`
+	WakeEvent      string      `json:"wake_event,omitempty"`
+	LightingState  string      `json:"lighting_state,omitempty"`
+	LightingDigest string      `json:"lighting_digest,omitempty"`
 	stationExtraMetrics
 	WakeMode      string  `json:"wake_last_mode,omitempty"`
 	WakeResult    string  `json:"wake_last_result,omitempty"`
@@ -162,6 +163,7 @@ func (c *client) statusWithTelemetry(ctx context.Context) (heartbeat, error) {
 		c.wake.enabled.Store(e == nil && h.WakeDiagnostics)
 		c.preconnect.Store(e == nil && h.GeminiPreconnect)
 		c.wake.stream.Store(e == nil && h.VoiceTiming)
+		c.wake.counters.Store(e == nil && h.WakeCounters)
 	}
 	if e == nil {
 		c.updateAlarmTone(h.AlarmTone)

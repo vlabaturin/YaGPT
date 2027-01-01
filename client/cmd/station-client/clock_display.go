@@ -167,7 +167,10 @@ func stationClockBrightness(stateDir string, now time.Time, zone string) int {
 }
 
 func alarmIndicatorActive(stateDir string) bool {
-	for _, a := range loadCache(filepath.Join(stateDir, "alarms-cache.json")).Alarms {
+	return loadCache(filepath.Join(stateDir, "alarms-cache.json")).showIndicator()
+}
+func (cache alarmCache) showIndicator() bool {
+	for _, a := range cache.Alarms {
 		if !a.Acknowledged && !a.Played && (a.Kind == "" || a.Kind == "alarm") {
 			return true
 		}
@@ -193,7 +196,9 @@ func formatCountdown(seconds int64) string {
 }
 
 func activeTimerText(stateDir string, now time.Time) (string, bool) {
-	cache := loadCache(filepath.Join(stateDir, "alarms-cache.json"))
+	return loadCache(filepath.Join(stateDir, "alarms-cache.json")).timerText(now)
+}
+func (cache alarmCache) timerText(now time.Time) (string, bool) {
 	var due time.Time
 	var pausedSecs int64
 	paused := false
@@ -216,7 +221,7 @@ func activeTimerText(stateDir string, now time.Time) (string, bool) {
 			due = t
 		}
 	}
-	if paused {
+	if paused && due.IsZero() {
 		return formatCountdown(pausedSecs), true
 	}
 	if due.IsZero() {
@@ -238,7 +243,9 @@ func (c *stationClock) apply(ctx context.Context, stateDir string) {
 	}
 	zone := c.currentZone()
 	var text string
-	if tt, ok := activeTimerText(stateDir, now); ok {
+	// One atomic snapshot for both the countdown and the alarm indicator.
+	cache := loadCache(filepath.Join(stateDir, "alarms-cache.json"))
+	if tt, ok := cache.timerText(now); ok {
 		text = tt
 	} else {
 		var e error
@@ -248,7 +255,7 @@ func (c *stationClock) apply(ctx context.Context, stateDir string) {
 		}
 	}
 	args := []string{"leds", "profile", "apply", "--clock", text, "--clock-brightness", strconv.Itoa(stationClockBrightness(stateDir, now, zone)), "--no-ring"}
-	if alarmIndicatorActive(stateDir) {
+	if cache.showIndicator() {
 		args = append(args, "--alarm")
 	}
 	key := strings.Join(args, "\x00")

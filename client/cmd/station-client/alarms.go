@@ -131,12 +131,29 @@ func (c *client) snoozeAlarm(ctx context.Context, a scheduledAlarm) (scheduledAl
 }
 
 func (c *client) cancelTimer(ctx context.Context, a scheduledAlarm) error {
-	// Device tokens cannot DELETE alarms. Use the existing occurrence-checked
-	// command, never an unqualified cancellation of the nearest alarm.
-	if a.Kind != "timer" || len(a.ID) != 32 || strings.Trim(a.ID, "0123456789abcdef") != "" {
+	if a.Kind != "timer" {
 		return errors.New("invalid timer occurrence")
 	}
-	body := map[string]any{"text": "отмени таймер " + a.ID, "execute": true, "occurrence": map[string]string{"id": a.ID, "due_at": a.DueAt}}
+	return c.cancelOccurrence(ctx, a, "таймер")
+}
+
+func (c *client) cancelScheduled(ctx context.Context, a scheduledAlarm) error {
+	if a.Kind == "timer" {
+		return c.cancelTimer(ctx, a)
+	}
+	if a.Kind != "alarm" {
+		return errors.New("invalid alarm occurrence")
+	}
+	return c.cancelOccurrence(ctx, a, "будильник")
+}
+
+func (c *client) cancelOccurrence(ctx context.Context, a scheduledAlarm, noun string) error {
+	// Device tokens cannot DELETE alarms. Never cancel an unqualified
+	// "nearest" event, even if the cached event vanished during recognition.
+	if !validControlOccurrence(a) {
+		return errors.New("invalid schedule occurrence")
+	}
+	body := map[string]any{"text": "отмени " + noun + " " + a.ID, "execute": true, "occurrence": map[string]string{"id": a.ID, "due_at": a.DueAt}}
 	var reply struct {
 		Executed bool
 		Intent   string
@@ -144,8 +161,8 @@ func (c *client) cancelTimer(ctx context.Context, a scheduledAlarm) error {
 	if e := c.json(ctx, "POST", "/commands", body, &reply); e != nil {
 		return e
 	}
-	if !reply.Executed || reply.Intent != "timer_cancel" {
-		return errors.New("timer cancellation not confirmed")
+	if !reply.Executed || reply.Intent != a.Kind+"_cancel" {
+		return errors.New("schedule cancellation not confirmed")
 	}
 	return nil
 }
@@ -186,7 +203,7 @@ func (c *client) runAlarm(ctx context.Context, a scheduledAlarm) error {
 	_ = os.Remove(cmdPath)
 	defer os.Remove(cmdPath)
 	marker := filepath.Join(c.cfg.StateDir, "alarm-active")
-	if e = atomicWrite(marker, []byte("1\\n")); e != nil {
+	if e = atomicWrite(marker, []byte(a.Kind+" "+a.ID+" "+a.DueAt+"\n")); e != nil {
 		logWarnf("alarm: cannot set ringing marker")
 	}
 	defer os.Remove(marker)
@@ -274,7 +291,17 @@ func (c *client) lockForSignal(ctx context.Context) (func(), error) {
 	return audioLock(c.cfg.StateDir)
 }
 
+// A tool may commit a short timer before the reply starts playing.
+// Coalesce refresh requests; never let a slow/offline scheduler block audio.
+func (c *client) refreshAlarms() {
+	select {
+	case c.alarmRefresh <- struct{}{}:
+	default:
+	}
+}
+
 type alarmIO struct {
+	refresh         <-chan struct{}
 	now             func() time.Time
 	fetch           func(context.Context) ([]scheduledAlarm, error)
 	ack, play, warn func(context.Context, scheduledAlarm) error
@@ -288,7 +315,7 @@ type alarmIO struct {
 }
 
 func (c *client) alarmIO(path string) alarmIO {
-	return alarmIO{now: time.Now, retry: time.Second,
+	return alarmIO{now: time.Now, retry: time.Second, refresh: c.alarmRefresh,
 		fetch: func(ctx context.Context) ([]scheduledAlarm, error) {
 			var alarms []scheduledAlarm
 			e := c.json(ctx, "GET", "/alarms", nil, &alarms)
@@ -317,7 +344,7 @@ func (c *client) alarmIO(path string) alarmIO {
 			return playAtVolume(ctx, timerSoonToneWAV(), categoryVolume(c.cfg.StateDir, "timer"))
 		},
 		snooze:      c.snoozeAlarm,
-		remove:      c.cancelTimer,
+		remove:      c.cancelScheduled,
 		pause:       func(ctx context.Context, a scheduledAlarm) error { return c.pauseAlarm(ctx, a) },
 		resume:      c.resumeAlarm,
 		commandPath: filepath.Join(c.cfg.StateDir, "alarm-command"),
@@ -460,8 +487,12 @@ func scheduleAlarms(parent context.Context, cache alarmCache, interval time.Dura
 							return []scheduledAlarm{next}, e
 						})
 					}
-				case "stop":
-					op = io.remove
+				default:
+					// A late or unqualified ring "stop" must never cancel a
+					// different timer. Only an exact, current occurrence may.
+					if a, found := resolveNamedStop(cache, cmd); found {
+						target, ok, cmd, op = a, true, "stop", io.remove
+					}
 				}
 				if ok && op != nil {
 					editing, editKey = true, target.key()
@@ -571,6 +602,8 @@ func scheduleAlarms(parent context.Context, cache alarmCache, interval time.Dura
 			return
 		case <-tick:
 		case <-poll.C:
+		case <-io.refresh:
+			refresh()
 		case r := <-results:
 			now = io.now()
 			switch r.kind {
@@ -665,7 +698,7 @@ func scheduleAlarms(parent context.Context, cache alarmCache, interval time.Dura
 						break
 					}
 				} else {
-					logWarnf("timer command not confirmed")
+					logWarnf("schedule command not confirmed")
 				}
 				refresh()
 			case "warn":
@@ -718,8 +751,6 @@ func serve(ctx context.Context, c *client, args []string) error {
 	ensureMuteGPIO()
 	clock := newStationClock()
 	go clock.run(ctx, c.cfg.StateDir)
-	go wakeLoop(ctx, c)
-	go buttonLoop(ctx, c)
 	path := filepath.Join(c.cfg.StateDir, "alarms-cache.json")
 	if *alarms {
 		release, e := alarmOwner(c.cfg.StateDir)
@@ -727,11 +758,20 @@ func serve(ctx context.Context, c *client, args []string) error {
 			return e
 		}
 		defer release()
+		// Only the exclusive scheduler owner can clear a crashed player's
+		// markers, and it must do so before automatic wake capture starts.
+		for _, name := range []string{"alarm-active", "alarm-command"} {
+			if e := os.Remove(filepath.Join(c.cfg.StateDir, name)); e != nil && !os.IsNotExist(e) {
+				return errors.New("cannot reset stale alarm state")
+			}
+		}
 		child, stop := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() { defer close(done); scheduleAlarms(child, loadCache(path), *interval, c.alarmIO(path)) }()
 		defer func() { stop(); <-done }()
 	}
+	go wakeLoop(ctx, c)
+	go buttonLoop(ctx, c)
 	jobsCtx, jobsStop := context.WithCancel(ctx)
 	jobsDone := make(chan struct{})
 	go func() {

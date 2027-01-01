@@ -13,16 +13,18 @@ import (
 )
 
 // A gateway corresponds to one authenticated device. No client-supplied ID,
-// timestamp, free text, additional keys or history are retained.
+// timestamp, free text or additional keys are retained in diagnostics.
 type telemetryStore struct {
-	sample atomic.Pointer[deviceTelemetry]
+	sample  atomic.Pointer[deviceTelemetry]
+	history diagnosticHistory
 }
 type deviceTelemetry struct {
-	WakeFirstPCM   *int64 `json:"wake_first_pcm_ms,omitempty"`
-	WakeListener   string `json:"wake_listener,omitempty"`
-	WakeEvent      string `json:"wake_event,omitempty"`
-	LightingState  string `json:"lighting_state,omitempty"`
-	LightingDigest string `json:"lighting_digest,omitempty"`
+	WakeCounts     *[8]uint32 `json:"wake_counts,omitempty"`
+	WakeFirstPCM   *int64     `json:"wake_first_pcm_ms,omitempty"`
+	WakeListener   string     `json:"wake_listener,omitempty"`
+	WakeEvent      string     `json:"wake_event,omitempty"`
+	LightingState  string     `json:"lighting_state,omitempty"`
+	LightingDigest string     `json:"lighting_digest,omitempty"`
 	deviceExtraMetrics
 	WakeMode      string    `json:"wake_last_mode,omitempty"`
 	WakeResult    string    `json:"wake_last_result,omitempty"`
@@ -122,7 +124,7 @@ func parseTelemetry(b []byte) (deviceTelemetry, error) {
 				return t, bad
 			}
 			switch t.WakeListener {
-			case "server", "local_go", "disabled", "native_owner", "mic_unavailable", "audio_busy", "model_error", "capture_error", "listening", "processing", "speaking":
+			case "server", "local_go", "disabled", "native_owner", "mic_unavailable", "audio_busy", "model_error", "capture_error", "listening", "processing", "speaking", "recognizing", "cancelled":
 			default:
 				return t, bad
 			}
@@ -147,6 +149,18 @@ func parseTelemetry(b []byte) (deviceTelemetry, error) {
 			case "accepted", "display_unavailable", "muted", "busy", "no_speech", "packet_dropout", "cancelled", "dispatch_ok", "dispatch_error", "audio_unavailable":
 			default:
 				return t, bad
+			}
+		case "wake_counts":
+			var values []*uint32
+			if json.Unmarshal(raw, &values) != nil || len(values) != 8 {
+				return t, bad
+			}
+			t.WakeCounts = new([8]uint32)
+			for i, v := range values {
+				if v == nil {
+					return t, bad
+				}
+				t.WakeCounts[i] = *v
 			}
 		case "wake_first_pcm_ms":
 			var n *int64
@@ -193,7 +207,6 @@ func (s *telemetryStore) accept(w http.ResponseWriter, r *http.Request) bool {
 		fail(w, 400, "telemetry_invalid", "Invalid device metrics")
 		return false
 	}
-	t.LastChecked = time.Now().UTC()
-	s.sample.Store(&t)
+	s.observeTelemetry(&t)
 	return true
 }

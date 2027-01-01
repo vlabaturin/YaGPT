@@ -54,6 +54,7 @@ func readDeltaStream(ctx context.Context, r io.Reader, responses bool, emit func
 				Type, Delta, Code string
 				Error             struct{ Code string }
 				Response          struct {
+					Usage  json.RawMessage
 					Status string
 					Error  struct{ Code string }
 					Output []struct {
@@ -73,6 +74,7 @@ func readDeltaStream(ctx context.Context, r io.Reader, responses bool, emit func
 				if v.Response.Status != "" && v.Response.Status != "completed" {
 					return "", failure("provider_incomplete", "Модель завершила запрос без полного ответа.", "stream", 502)
 				}
+				recordTokens(ctx, usageChatGPT, tokenCount(usageChatGPT, v.Response.Usage))
 				// Some successful streams contain the completed output but no text deltas.
 				// Use it once, never duplicate already emitted fragments.
 				if out.Len() == 0 {
@@ -96,6 +98,9 @@ func readDeltaStream(ctx context.Context, r io.Reader, responses bool, emit func
 			case "error", "response.failed", "response.incomplete":
 				for _, code := range []string{v.Response.Error.Code, v.Error.Code, v.Code} {
 					if p := subscriptionCodeFailure(code, "stream"); p != nil {
+						if code == "subscription_sharing_usage_limit_exceeded" || code == "rate_limit_exceeded" || code == "insufficient_quota" {
+							recordLimit(ctx, usageChatGPT)
+						}
 						return "", p
 					}
 				}
@@ -169,12 +174,15 @@ func upstreamChatStream(ctx context.Context, tr http.RoundTripper, url, key stri
 		return "", providerNetworkFailure(ctx, e, "inference")
 	}
 	defer res.Body.Close()
+	if responses {
+		observeProviderHTTP(ctx, usageChatGPT, res)
+	}
 	if res.StatusCode != 200 {
 		return "", httpProviderFailure(res, "inference")
 	}
 	typ, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	if responses && typ == "application/json" {
-		answer, e := readChatResponse(res.Header.Get("Content-Type"), res.Body)
+		answer, e := readChatResponseContext(ctx, res.Header.Get("Content-Type"), res.Body)
 		if e != nil {
 			return "", failure("provider_incomplete", "Провайдер не вернул завершённый текстовый ответ.", "stream", 502).withHTTP(res)
 		}

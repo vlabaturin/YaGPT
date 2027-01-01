@@ -106,7 +106,7 @@ var dateSkill = regexp.MustCompile("^(?:дата|день недели|кака�
 var volumeSkill = regexp.MustCompile("^(?:(?:установи|поставь|выставь) )?громкость(?: на)? (.+?)(?: процентов| процента| процент|%)?$")
 var relativeVolumeSkill = regexp.MustCompile("^(погромче|потише|громче|тише|прибавь громкость|убавь громкость|увеличь громкость|уменьши громкость)(?: на (.+?)(?: процентов| процента| процент|%)?)?$")
 var calcSkill = regexp.MustCompile("^(?:сколько (?:будет|получится)|посчитай|вычисли) (.+?) (плюс|минус|умножить на|разделить на|поделить на|[+*/-]) (.+)$")
-var manageSkill = regexp.MustCompile("^(отмени|отложи|удали|выключи) (таймер|будильник)(?: (.+))?$")
+var manageSkill = regexp.MustCompile("^(отмени|отложи|удали|выключи|отключи|убери|останови|стоп) (таймер|будильник)(?: (.+))?$")
 
 type voiceOccurrence struct {
 	ID    string    `json:"id"`
@@ -316,7 +316,7 @@ func (s *alarmStore) voiceCancel(expected alarm) *alarmProblem {
 			break
 		}
 		next := append([]alarm(nil), s.values...)
-		if a.Repeat == "daily" {
+		if a.Repeat != "" {
 			loc, ok := alarmLocation(a.Timezone)
 			if !ok {
 				return alarmStorageProblem()
@@ -325,7 +325,7 @@ func (s *alarmStore) voiceCancel(expected alarm) *alarmProblem {
 			if a.ScheduledAt != nil {
 				base = *a.ScheduledAt
 			}
-			at, ok := nextDaily(base, maxTime(s.now(), a.DueAt), loc)
+			at, ok := nextAlarmOccurrence(a.Repeat, base, maxTime(s.now(), a.DueAt), loc)
 			if !ok {
 				return alarmStorageProblem()
 			}

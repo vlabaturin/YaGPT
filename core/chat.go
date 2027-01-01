@@ -139,6 +139,9 @@ func fetchSubscriptionModels(ctx context.Context, tr http.RoundTripper, token st
 // Require a terminal completed OpenAI response. Never interpret HTML or arbitrary
 // intermediary data as a model response; the body is not logged.
 func readChatResponse(contentType string, r io.Reader) (string, error) {
+	return readChatResponseContext(context.Background(), contentType, r)
+}
+func readChatResponseContext(ctx context.Context, contentType string, r io.Reader) (string, error) {
 	typ, _, e := mime.ParseMediaType(contentType)
 	b := bufio.NewReader(r)
 	if e == nil && typ == "text/event-stream" {
@@ -150,6 +153,7 @@ func readChatResponse(contentType string, r io.Reader) (string, error) {
 			return "", errors.New("invalid JSON response size")
 		}
 		var response struct {
+			Usage  json.RawMessage
 			Object string
 			Status string
 			Error  struct {
@@ -175,6 +179,7 @@ func readChatResponse(contentType string, r io.Reader) (string, error) {
 		if response.Object != "response" || response.Status != "completed" {
 			return "", fmt.Errorf("unexpected JSON response: object=%s status=%s reason=%s", safeCode(response.Object), safeCode(response.Status), safeCode(response.IncompleteDetails.Reason))
 		}
+		recordTokens(ctx, usageChatGPT, tokenCount(usageChatGPT, response.Usage))
 		var out strings.Builder
 		for _, o := range response.Output {
 			if o.Type != "message" || o.Role != "assistant" {
